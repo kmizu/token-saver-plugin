@@ -626,6 +626,63 @@ def test_dedup_output_ignores_own_log_path_digest():
     assert repl is not None      # only our own log digest + timing differ -> still a repeat
 
 
+def test_clean_output_drops_git_hint_boilerplate():
+    text = ('On branch main\nChanges not staged for commit:\n'
+            '  (use "git add <file>..." to update what will be committed)\n'
+            '  (use "git restore <file>..." to discard changes in working directory)\n'
+            '\tmodified:   foo.py\n')
+    out, removed = tslib.clean_output(text)
+    assert 'use "git add' not in out
+    assert "modified:   foo.py" in out and "On branch main" in out
+    assert removed > 0
+
+
+# ---------------------------------------------------------------- delta dedup
+
+def test_delta_output_first_sighting_passes_through():
+    st = tslib.new_state()
+    r, st = tslib.delta_output("git status", "a\nb\nc\n" * 30, st)
+    assert r is None
+
+
+def test_delta_output_emits_only_changed_lines():
+    base = "\n".join(f"line {i} stable" for i in range(40))
+    a = base + "\nmodified:   foo.py"
+    b = base + "\nmodified:   foo.py\nmodified:   bar.py"
+    st = tslib.new_state()
+    _, st = tslib.delta_output("git status", a, st)
+    r, st = tslib.delta_output("git status", b, st)
+    assert r is not None
+    assert "bar.py" in r                          # the new line is shown
+    assert "line 5 stable" not in r               # unchanged bulk is not repeated
+    assert "[token-saver]" in r
+
+
+def test_delta_output_shows_removed_lines():
+    base = "\n".join(f"row {i}" for i in range(30))
+    st = tslib.new_state()
+    _, st = tslib.delta_output("x", base + "\nmodified:   gone.py", st)
+    r, _ = tslib.delta_output("x", base, st)
+    assert r is not None and "gone.py" in r       # the disappearance is visible
+
+
+def test_delta_output_skips_when_mostly_different():
+    st = tslib.new_state()
+    _, st = tslib.delta_output("x", "\n".join(f"aaa {i}" for i in range(30)), st)
+    r, _ = tslib.delta_output("x", "\n".join(f"bbb {i}" for i in range(30)), st)
+    assert r is None                              # a rewrite, not an evolution
+
+
+def test_delta_output_ignores_timing_only_changes():
+    base = "\n".join(f"t{i} ok" for i in range(30))
+    st = tslib.new_state()
+    _, st = tslib.delta_output("pytest", base + "\ndone in 0.10s\nmodified:   a.py", st)
+    r, _ = tslib.delta_output("pytest", base + "\ndone in 0.14s\nmodified:   a.py\nplus new", st)
+    assert r is not None
+    assert "plus new" in r
+    assert "0.14s" not in r                       # timing-only lines are not "changes"
+
+
 # ---------------------------------------------------------------- diff caps
 
 def make_diff(nfiles=2, hunks_per=5, lines_per=12):

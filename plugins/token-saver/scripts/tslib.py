@@ -69,7 +69,7 @@ RETRY_HINT = "Retry the same call once to override."
 
 def new_state() -> dict:
     return {"enabled": True, "denied_once": {}, "reads": {}, "edits": {},
-            "nudged": [], "bash_out": {}, "saved_chars": 0}
+            "nudged": [], "bash_out": {}, "bash_prev": {}, "saved_chars": 0}
 
 
 def runtime_base_dir() -> str:
@@ -298,6 +298,9 @@ def check_write(tool_input: dict, state: dict, stat_fn=default_stat):
 
 # CSI / OSC / two-byte escape sequences (colors, cursor moves, hyperlinks)
 ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+# git's human-audience hint decoration ('(use "git add ..." to ...)'): deterministic
+# boilerplate the model knows by heart — droppable noise in the same class as ANSI.
+GIT_HINT_RE = re.compile(r'^\s*\(use "git [^"]+"[^)]*\.?\)\s*$')
 REPEAT_MIN = 4          # collapse runs of at least this many identical lines
 DEDUP_MIN_CHARS = 300   # dedup only pays off above this size
 DEDUP_KEEP = 50         # commands remembered per session for dedup
@@ -318,7 +321,7 @@ def clean_output(text: str):
     """(cleaned, removed_chars): strip ANSI escapes and collapse runs of identical
     non-blank lines. Lossless — nothing the model needs is removed."""
     cleaned = ANSI_RE.sub("", text)
-    lines = cleaned.split("\n")
+    lines = [l for l in cleaned.split("\n") if not GIT_HINT_RE.match(l)]
     out: list = []
     i = 0
     while i < len(lines):
@@ -358,6 +361,55 @@ def dedup_output(command: str, text: str, state: dict):
     if len(seen) > DEDUP_KEEP:
         seen = dict(list(seen.items())[-DEDUP_KEEP:])
     return None, {**state, "bash_out": seen}
+
+
+DELTA_KEEP = 8            # commands whose previous output is remembered for deltas
+DELTA_MAX_STORE = 24_000  # chars: bigger outputs are not stored (state stays small)
+DELTA_MAX_RATIO = 0.35    # more change than this is a rewrite, not an evolution
+
+
+def delta_output(command: str, text: str, state: dict):
+    """Same command re-run with a small drift -> emit only the changed lines.
+
+    (replacement | None, new_state). Unchanged content is already in the context
+    from the previous run (the same argument that justifies exact dedup), and every
+    changed line is shown, so nothing unrecoverable is lost. Lines that differ only
+    in volatile numbers (timings etc.) do not count as changes."""
+    cmd_key = hashlib.sha1(command.strip().encode("utf-8", "replace")).hexdigest()[:12]
+    prev = state.get("bash_prev", {}).get(cmd_key)
+    ns = state
+    if len(text) <= DELTA_MAX_STORE:
+        store = {**state.get("bash_prev", {}), cmd_key: text}
+        if len(store) > DELTA_KEEP:
+            store = dict(list(store.items())[-DELTA_KEEP:])
+        ns = {**state, "bash_prev": store}
+    if prev is None or prev == text:
+        return None, ns
+    old = prev.split("\n")
+    new = text.split("\n")
+    old_n = [VOLATILE_RE.sub("~", l) for l in old]
+    new_n = [VOLATILE_RE.sub("~", l) for l in new]
+    import difflib
+    sm = difflib.SequenceMatcher(a=old_n, b=new_n, autojunk=False)
+    removed: list = []
+    added: list = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag in ("delete", "replace"):
+            removed.extend(old[i1:i2])
+        if tag in ("insert", "replace"):
+            added.extend(new[j1:j2])
+    if not removed and not added:
+        return None, ns          # volatile-only drift; exact dedup handles messaging
+    if (len(removed) + len(added)) > DELTA_MAX_RATIO * max(len(old), len(new)):
+        return None, ns
+    parts = [f"[token-saver] same command; only the drift vs the previous run "
+             f"(+{len(added)} -{len(removed)} lines):"]
+    parts += [f"- {l}" for l in removed]
+    parts += [f"+ {l}" for l in added]
+    repl = "\n".join(parts)
+    if len(repl) >= len(text):
+        return None, ns
+    return repl, ns
 
 
 def cap_lines(text: str, max_lines: int):

@@ -404,6 +404,20 @@ def test_guard_show_without_codemap_cache_is_allowed(env, monkeypatch, capsys, t
     assert out is None                           # no cache -> resolve fails -> fail-open
 
 
+def test_post_tool_emits_drift_for_evolving_output(env, monkeypatch, capsys):
+    base = "\n".join(f"stable line {i} padpadpadpad" for i in range(40))
+    payload = {"session_id": "s60", "cwd": "/tmp", "tool_name": "Bash",
+               "tool_input": {"command": "git status"},
+               "tool_output": {"content": base + "\n\tmodified:   one.py\n", "isError": False}}
+    run_hook("post_tool", payload, monkeypatch, capsys)
+    payload["tool_output"] = {"content": base + "\n\tmodified:   one.py\n\tmodified:   two.py\n",
+                              "isError": False}
+    out = run_hook("post_tool", payload, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert "two.py" in content and "drift" in content
+    assert "stable line 5" not in content        # unchanged bulk not repeated
+
+
 def test_guardctl_status_reports_savings(env, capsys):
     sp = tslib.state_path("s36")
     assert tslib.save_state(sp, tslib.add_saved(tslib.new_state(), 8_000))

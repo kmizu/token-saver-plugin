@@ -85,9 +85,16 @@ def main() -> None:
             if n:
                 stash()          # every folded line stays recoverable
                 final = collapsed
-        replacement, state = tslib.dedup_output(tool_input.get("command", ""), final, state)
+        command = tool_input.get("command", "")
+        replacement, state = tslib.dedup_output(command, final, state)
+        drift = None
+        if replacement is None:
+            drift, state = tslib.delta_output(command, final, state)
         if replacement is not None:
             final = replacement
+        elif drift is not None:
+            stash()              # unchanged bulk is recoverable from the log
+            final = drift
         elif len(final) > trigger:
             stash()
             if not is_err and tslib.looks_like_diff(final):
