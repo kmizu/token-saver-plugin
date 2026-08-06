@@ -347,9 +347,14 @@ def cap_lines(text: str, max_lines: int):
 
 # ---------------------------------------------------------------- output truncation
 
-TRUNC_TRIGGER = 8_000  # chars: Bash output beyond this (≈ 2000 tokens) gets truncated
+TRUNC_TRIGGER = 8_000  # chars: error output beyond this gets truncated
 TRUNC_HEAD = 3_000
 TRUNC_TAIL = 4_000     # builds/tests emit errors at the end, so keep the tail thicker
+# Successful output (PASSED lists, install logs) carries little the model acts on,
+# so it is cut tighter. The full text is always stashed with a pointer either way.
+TRUNC_TRIGGER_OK = 5_000
+TRUNC_HEAD_OK = 1_500
+TRUNC_TAIL_OK = 2_000
 
 
 def truncate_output(text: str, log_path: str,

@@ -61,17 +61,23 @@ def main() -> None:
     state = tslib.load_state(sp)
 
     if tool == "Bash":
+        raw = data.get("tool_output") or data.get("tool_response")
+        # Unknown shape counts as an error: keep the generous limits when in doubt.
+        is_err = raw.get("isError", True) if isinstance(raw, dict) else True
+        trigger, head, tail = (
+            (tslib.TRUNC_TRIGGER, tslib.TRUNC_HEAD, tslib.TRUNC_TAIL) if is_err
+            else (tslib.TRUNC_TRIGGER_OK, tslib.TRUNC_HEAD_OK, tslib.TRUNC_TAIL_OK))
         final, _ = tslib.clean_output(text)
         replacement, state = tslib.dedup_output(tool_input.get("command", ""), final, state)
         if replacement is not None:
             final = replacement
-        elif len(final) > tslib.TRUNC_TRIGGER:
+        elif len(final) > trigger:
             digest = hashlib.sha1(text[:4096].encode("utf-8", "replace")).hexdigest()[:10]
             log_path = os.path.join(LOG_DIR, f"{session[:8] or 'sess'}-{digest}.log")
             os.makedirs(LOG_DIR, exist_ok=True)
             with open(log_path, "w", encoding="utf-8", errors="replace") as f:
                 f.write(text)
-            final, _ = tslib.truncate_output(final, log_path)
+            final, _ = tslib.truncate_output(final, log_path, trigger=trigger, head=head, tail=tail)
     else:
         cap = tslib.CAP_GREP_LINES if tool == "Grep" else tslib.CAP_GLOB_LINES
         final, _ = tslib.cap_lines(text, cap)

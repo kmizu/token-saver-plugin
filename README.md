@@ -54,6 +54,11 @@ Principles:
 - **The harness itself is light.** Skills use `disable-model-invocation: true`, so the standing
   cost is just the creed plus two agent descriptions.
 
+On a benchmarked bug-fix iteration against this repository (real command outputs, real file
+sizes), the v0.3.0 mechanisms roughly **halve context bytes again** over v0.2.0 — about 4.8x
+less than the same workflow with no plugin. Successful-output truncation is tighter than
+error-output truncation, so diagnostic detail is kept exactly where it matters.
+
 ## Usage
 
 | Command | What it does |

@@ -296,6 +296,29 @@ def test_edit_then_full_read_is_nudged_once(env, monkeypatch, capsys, tmp_path):
     }, monkeypatch, capsys) is None
 
 
+def test_post_tool_truncates_success_output_tighter(env, monkeypatch, capsys):
+    long_text = "\n".join(f"test_{i} PASSED padpadpadpadpadpadpadpadpadpadpad" for i in range(700))
+    out = run_hook("post_tool", {
+        "session_id": "s37", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "fake test run"},
+        "tool_output": {"content": long_text, "isError": False},
+    }, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert len(content) < 4_500
+    assert "full output: " in content
+
+
+def test_post_tool_keeps_more_of_error_output(env, monkeypatch, capsys):
+    long_text = "\n".join(f"error[{i}]: something broke padpadpadpadpadpadpadpad" for i in range(700))
+    out = run_hook("post_tool", {
+        "session_id": "s38", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "fake failing build"},
+        "tool_output": {"content": long_text, "isError": True},
+    }, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert 5_500 < len(content) < 8_500        # errors keep the generous head+tail
+
+
 def test_guardctl_status_reports_savings(env, capsys):
     sp = tslib.state_path("s36")
     assert tslib.save_state(sp, tslib.add_saved(tslib.new_state(), 8_000))
