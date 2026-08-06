@@ -1,0 +1,351 @@
+"""tslib（ガード判定の純ロジック）のテスト。
+
+判定は (action, reason) のタプルで返る。action は "allow" | "deny"。
+ソフトガードは deny-once：同一キーの2回目は必ず allow（モデル側の明示的オーバーライド）。
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "token-saver" / "scripts"))
+
+import tslib
+
+
+def fresh_state():
+    return tslib.new_state()
+
+
+class FakeStat:
+    """stat_fn の代役。path -> (exists, size_bytes, mtime, line_count)"""
+
+    def __init__(self, table):
+        self.table = table
+
+    def __call__(self, path):
+        return self.table.get(path, (False, 0, 0.0, 0))
+
+
+# ---------------------------------------------------------------- Bash: hard deny
+
+def test_bash_cat_lockfile_denied():
+    d, _ = tslib.check_bash("cat package-lock.json", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+    assert "jq" in d[1] or "grep" in d[1]
+
+
+def test_bash_cat_lockfile_denied_with_path_prefix():
+    d, _ = tslib.check_bash("cat ./frontend/pnpm-lock.yaml", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+
+
+def test_bash_head_lockfile_allowed():
+    # head/tail は出力が有界なので許可
+    d, _ = tslib.check_bash("head -20 package-lock.json", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+def test_bash_cat_minified_denied():
+    d, _ = tslib.check_bash("cat dist/app.min.js", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+
+
+def test_bash_cat_node_modules_denied():
+    d, _ = tslib.check_bash("cat node_modules/react/index.js", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+
+
+def test_bash_tail_f_denied():
+    d, _ = tslib.check_bash("tail -f /var/log/app.log", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+
+
+def test_bash_watch_denied():
+    d, _ = tslib.check_bash("watch ls", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+
+
+def test_bash_bare_find_denied():
+    d, _ = tslib.check_bash("find .", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+
+
+def test_bash_find_with_name_allowed():
+    d, _ = tslib.check_bash("find . -name '*.py'", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+def test_bash_find_with_maxdepth_allowed():
+    d, _ = tslib.check_bash("find . -maxdepth 2", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+def test_bash_cat_huge_file_denied():
+    stat = FakeStat({"/big.txt": (True, 500_000, 1.0, 9000)})
+    d, _ = tslib.check_bash("cat /big.txt", fresh_state(), stat_fn=stat)
+    assert d[0] == "deny"
+
+
+def test_bash_cat_small_file_allowed():
+    stat = FakeStat({"/small.txt": (True, 3_000, 1.0, 80)})
+    d, _ = tslib.check_bash("cat /small.txt", fresh_state(), stat_fn=stat)
+    assert d[0] == "allow"
+
+
+# ---------------------------------------------------------------- Bash: soft deny-once
+
+def test_bash_npm_install_soft_denied_then_allowed():
+    st = fresh_state()
+    d1, st = tslib.check_bash("npm install", st, stat_fn=FakeStat({}))
+    assert d1[0] == "deny"
+    assert "tail" in d1[1]
+    d2, st = tslib.check_bash("npm install", st, stat_fn=FakeStat({}))
+    assert d2[0] == "allow"
+
+
+def test_bash_npm_install_with_tail_allowed():
+    d, _ = tslib.check_bash("npm install 2>&1 | tail -40", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+def test_bash_pytest_quiet_allowed():
+    d, _ = tslib.check_bash("pytest -q tests/", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+def test_bash_cargo_build_soft_denied():
+    d, _ = tslib.check_bash("cargo build", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+
+
+def test_bash_redirect_to_file_allowed():
+    d, _ = tslib.check_bash("cargo build > /tmp/build.log 2>&1", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+def test_bash_git_log_unbounded_soft_denied():
+    st = fresh_state()
+    d1, st = tslib.check_bash("git log", st, stat_fn=FakeStat({}))
+    assert d1[0] == "deny"
+    d2, st = tslib.check_bash("git log", st, stat_fn=FakeStat({}))
+    assert d2[0] == "allow"
+
+
+def test_bash_git_log_bounded_allowed():
+    for cmd in ("git log --oneline -20", "git log -n 5", "git log -3"):
+        d, _ = tslib.check_bash(cmd, fresh_state(), stat_fn=FakeStat({}))
+        assert d[0] == "allow", cmd
+
+
+def test_bash_grep_r_unfiltered_soft_denied():
+    d, _ = tslib.check_bash("grep -r TODO .", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "deny"
+
+
+def test_bash_grep_r_with_head_allowed():
+    d, _ = tslib.check_bash("grep -rn TODO . | head -30", fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+def test_bash_ordinary_commands_allowed():
+    for cmd in ("ls -la", "git status", "git diff --stat", "echo hi", "wc -l foo.py",
+                "python3 script.py", "mkdir -p a/b", "jq .version package.json"):
+        d, _ = tslib.check_bash(cmd, fresh_state(), stat_fn=FakeStat({}))
+        assert d[0] == "allow", cmd
+
+
+# ---------------------------------------------------------------- Read
+
+def test_read_lockfile_denied():
+    stat = FakeStat({"/p/package-lock.json": (True, 900_000, 1.0, 30000)})
+    d, _ = tslib.check_read({"file_path": "/p/package-lock.json"}, fresh_state(), stat_fn=stat)
+    assert d[0] == "deny"
+
+
+def test_read_node_modules_denied():
+    stat = FakeStat({"/p/node_modules/x/i.js": (True, 5_000, 1.0, 100)})
+    d, _ = tslib.check_read({"file_path": "/p/node_modules/x/i.js"}, fresh_state(), stat_fn=stat)
+    assert d[0] == "deny"
+
+
+def test_read_huge_file_unbounded_denied():
+    stat = FakeStat({"/p/data.csv": (True, 2_000_000, 1.0, 50000)})
+    d, _ = tslib.check_read({"file_path": "/p/data.csv"}, fresh_state(), stat_fn=stat)
+    assert d[0] == "deny"
+
+
+def test_read_huge_file_with_limit_allowed():
+    stat = FakeStat({"/p/data.csv": (True, 2_000_000, 1.0, 50000)})
+    d, _ = tslib.check_read({"file_path": "/p/data.csv", "limit": 50}, fresh_state(), stat_fn=stat)
+    assert d[0] == "allow"
+
+
+def test_read_long_file_soft_denied_then_allowed():
+    stat = FakeStat({"/p/main.py": (True, 40_000, 1.0, 900)})
+    st = fresh_state()
+    d1, st = tslib.check_read({"file_path": "/p/main.py"}, st, stat_fn=stat)
+    assert d1[0] == "deny"
+    d2, st = tslib.check_read({"file_path": "/p/main.py"}, st, stat_fn=stat)
+    assert d2[0] == "allow"
+
+
+def test_read_short_file_allowed():
+    stat = FakeStat({"/p/util.py": (True, 2_000, 1.0, 60)})
+    d, _ = tslib.check_read({"file_path": "/p/util.py"}, fresh_state(), stat_fn=stat)
+    assert d[0] == "allow"
+
+
+def test_reread_unchanged_soft_denied_then_allowed():
+    stat = FakeStat({"/p/util.py": (True, 2_000, 5.0, 60)})
+    st = fresh_state()
+    st = tslib.record_read(st, "/p/util.py", mtime=5.0, full=True)
+    d1, st = tslib.check_read({"file_path": "/p/util.py"}, st, stat_fn=stat)
+    assert d1[0] == "deny"
+    assert "既" in d1[1] or "already" in d1[1]
+    d2, st = tslib.check_read({"file_path": "/p/util.py"}, st, stat_fn=stat)
+    assert d2[0] == "allow"
+
+
+def test_reread_after_modification_allowed():
+    stat = FakeStat({"/p/util.py": (True, 2_000, 9.0, 60)})  # mtime 変化
+    st = fresh_state()
+    st = tslib.record_read(st, "/p/util.py", mtime=5.0, full=True)
+    d, _ = tslib.check_read({"file_path": "/p/util.py"}, st, stat_fn=stat)
+    assert d[0] == "allow"
+
+
+def test_partial_read_not_recorded_as_full():
+    stat = FakeStat({"/p/util.py": (True, 2_000, 5.0, 60)})
+    st = fresh_state()
+    st = tslib.record_read(st, "/p/util.py", mtime=5.0, full=False)
+    d, _ = tslib.check_read({"file_path": "/p/util.py"}, st, stat_fn=stat)
+    assert d[0] == "allow"
+
+
+# ---------------------------------------------------------------- Grep / Write
+
+def test_grep_content_without_head_limit_soft_denied():
+    st = fresh_state()
+    d1, st = tslib.check_grep({"pattern": "foo", "output_mode": "content"}, st)
+    assert d1[0] == "deny"
+    d2, st = tslib.check_grep({"pattern": "foo", "output_mode": "content"}, st)
+    assert d2[0] == "allow"
+
+
+def test_grep_content_with_head_limit_allowed():
+    d, _ = tslib.check_grep({"pattern": "foo", "output_mode": "content", "head_limit": 30}, fresh_state())
+    assert d[0] == "allow"
+
+
+def test_grep_files_with_matches_allowed():
+    d, _ = tslib.check_grep({"pattern": "foo"}, fresh_state())
+    assert d[0] == "allow"
+
+
+def test_write_large_existing_file_soft_denied():
+    stat = FakeStat({"/p/big.ts": (True, 20_000, 1.0, 500)})
+    st = fresh_state()
+    d1, st = tslib.check_write({"file_path": "/p/big.ts", "content": "x"}, st, stat_fn=stat)
+    assert d1[0] == "deny"
+    assert "Edit" in d1[1]
+    d2, st = tslib.check_write({"file_path": "/p/big.ts", "content": "x"}, st, stat_fn=stat)
+    assert d2[0] == "allow"
+
+
+def test_write_new_file_allowed():
+    d, _ = tslib.check_write({"file_path": "/p/new.ts", "content": "x"}, fresh_state(), stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+def test_write_small_existing_file_allowed():
+    stat = FakeStat({"/p/small.ts": (True, 1_000, 1.0, 30)})
+    d, _ = tslib.check_write({"file_path": "/p/small.ts", "content": "x"}, fresh_state(), stat_fn=stat)
+    assert d[0] == "allow"
+
+
+# ---------------------------------------------------------------- 無効化スイッチ
+
+def test_disabled_state_allows_everything():
+    st = fresh_state()
+    st["enabled"] = False
+    d, _ = tslib.check_bash("cat package-lock.json", st, stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+    d, _ = tslib.check_read({"file_path": "/p/node_modules/x.js"}, st, stat_fn=FakeStat({}))
+    assert d[0] == "allow"
+
+
+# ---------------------------------------------------------------- コンテキスト圧の検知
+
+def make_usage_line(input_tokens, cache_read, cache_creation):
+    import json
+    return json.dumps({
+        "type": "assistant",
+        "message": {
+            "usage": {
+                "input_tokens": input_tokens,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_input_tokens": cache_creation,
+                "output_tokens": 100,
+            }
+        },
+    })
+
+
+def test_context_tokens_from_tail():
+    lines = [
+        '{"type":"user","message":{"content":"hi"}}',
+        make_usage_line(1000, 50_000, 2_000),
+    ]
+    assert tslib.context_tokens_from_lines(lines) == 53_000
+
+
+def test_context_tokens_uses_last_assistant():
+    lines = [make_usage_line(1000, 10_000, 0), make_usage_line(1000, 90_000, 500)]
+    assert tslib.context_tokens_from_lines(lines) == 91_500
+
+
+def test_context_tokens_none_when_no_usage():
+    assert tslib.context_tokens_from_lines(['{"type":"user"}', "not json"]) is None
+
+
+def test_pick_nudge_fires_once_per_threshold():
+    st = fresh_state()
+    n1, st = tslib.pick_nudge(105_000, st)
+    assert n1 == 100_000
+    n2, st = tslib.pick_nudge(106_000, st)
+    assert n2 is None  # 同じ閾値では再発火しない
+    n3, st = tslib.pick_nudge(145_000, st)
+    assert n3 == 140_000
+
+
+def test_pick_nudge_below_threshold():
+    n, _ = tslib.pick_nudge(50_000, fresh_state())
+    assert n is None
+
+
+# ---------------------------------------------------------------- 出力の切り詰め
+
+def test_truncate_short_output_untouched():
+    text = "line1\nline2\n"
+    new, truncated = tslib.truncate_output(text, log_path="/tmp/x.log")
+    assert not truncated
+    assert new == text
+
+
+def test_truncate_long_output():
+    text = "\n".join(f"line-{i:05d} " + "x" * 80 for i in range(500))
+    new, truncated = tslib.truncate_output(text, log_path="/tmp/x.log")
+    assert truncated
+    assert len(new) < len(text) // 3
+    assert new.startswith("line-00000")          # 先頭は残る
+    assert new.rstrip().endswith("x" * 80)       # 末尾も残る
+    assert "line-00499" in new                   # 最終行を含む
+    assert "/tmp/x.log" in new                   # 全文の場所を案内
+    assert "truncated" in new
+
+
+def test_truncate_cuts_on_line_boundaries():
+    text = "\n".join("y" * 100 for _ in range(300))
+    new, truncated = tslib.truncate_output(text, log_path="/tmp/x.log")
+    assert truncated
+    for chunk in new.split("\n"):
+        assert len(chunk) <= 120  # 行の途中で切って断片を作らない

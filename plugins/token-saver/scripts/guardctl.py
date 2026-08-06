@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""token-saver ガードの制御 CLI（token-diet スキルから呼ばれる）。
+
+usage: guardctl.py on|off|status
+off はフラグファイル方式（全セッション共通）。フック側は毎回これを見る。
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import BASE_DIR, DISABLED_FLAG, LOG_DIR  # noqa: E402
+
+
+def main(argv) -> int:
+    cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "off":
+        os.makedirs(BASE_DIR, exist_ok=True)
+        with open(DISABLED_FLAG, "w", encoding="utf-8") as f:
+            f.write("disabled by user\n")
+        print("token-saver: guards DISABLED (all sessions). Re-enable: guardctl.py on")
+    elif cmd == "on":
+        try:
+            os.remove(DISABLED_FLAG)
+        except FileNotFoundError:
+            pass
+        print("token-saver: guards ENABLED")
+    elif cmd == "status":
+        enabled = not os.path.exists(DISABLED_FLAG)
+        print(f"guards: {'ENABLED' if enabled else 'DISABLED'}")
+        if os.path.isdir(LOG_DIR):
+            logs = sorted(os.listdir(LOG_DIR))
+            total = sum(os.path.getsize(os.path.join(LOG_DIR, x)) for x in logs)
+            print(f"saved full logs: {len(logs)} files, {total // 1000}KB in {LOG_DIR}")
+    else:
+        print(__doc__)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

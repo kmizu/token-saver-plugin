@@ -1,0 +1,199 @@
+"""フックエントリ層の結合テスト。stdin/stdout の契約と state の永続化を検証する。"""
+import importlib
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "plugins" / "token-saver" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import tslib
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    """XDG_RUNTIME_DIR をテスト用に隔離し、common を再読込する。"""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    import common
+    importlib.reload(common)
+    yield tmp_path
+    importlib.reload(common)
+
+
+def run_hook(module_name, payload, monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    mod = importlib.import_module(module_name)
+    mod.main()
+    out = capsys.readouterr().out.strip()
+    return json.loads(out) if out else None
+
+
+# ---------------------------------------------------------------- guard.py
+
+def test_guard_hard_deny(env, monkeypatch, capsys):
+    out = run_hook("guard", {
+        "session_id": "s1", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "cat package-lock.json"},
+    }, monkeypatch, capsys)
+    hso = out["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny"
+    assert hso["permissionDecisionReason"].startswith("[token-saver]")
+
+
+def test_guard_allow_is_silent(env, monkeypatch, capsys):
+    out = run_hook("guard", {
+        "session_id": "s1", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "ls -la"},
+    }, monkeypatch, capsys)
+    assert out is None
+
+
+def test_guard_soft_deny_persists_across_invocations(env, monkeypatch, capsys):
+    payload = {"session_id": "s2", "cwd": "/tmp",
+               "tool_name": "Bash", "tool_input": {"command": "npm install"}}
+    first = run_hook("guard", payload, monkeypatch, capsys)
+    assert first["hookSpecificOutput"]["permissionDecision"] == "deny"
+    second = run_hook("guard", payload, monkeypatch, capsys)
+    assert second is None  # deny-once が state ファイル越しに効いている
+
+
+def test_guard_grep_and_write(env, monkeypatch, capsys, tmp_path):
+    out = run_hook("guard", {
+        "session_id": "s3", "cwd": "/tmp",
+        "tool_name": "Grep", "tool_input": {"pattern": "x", "output_mode": "content"},
+    }, monkeypatch, capsys)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    big = tmp_path / "big.ts"
+    big.write_text("x" * 20_000)
+    out = run_hook("guard", {
+        "session_id": "s3", "cwd": str(tmp_path),
+        "tool_name": "Write", "tool_input": {"file_path": str(big), "content": "y"},
+    }, monkeypatch, capsys)
+    assert "Edit" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_guard_disabled_flag(env, monkeypatch, capsys):
+    import common
+    Path(common.DISABLED_FLAG).parent.mkdir(parents=True, exist_ok=True)
+    Path(common.DISABLED_FLAG).write_text("off")
+    out = run_hook("guard", {
+        "session_id": "s4", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "cat package-lock.json"},
+    }, monkeypatch, capsys)
+    assert out is None
+
+
+# ---------------------------------------------------------------- post_tool.py
+
+def test_post_tool_truncates_long_bash_output(env, monkeypatch, capsys):
+    long_text = "\n".join(f"line {i}: " + "z" * 90 for i in range(400))
+    out = run_hook("post_tool", {
+        "session_id": "s5", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "fake build"},
+        "tool_output": {"content": long_text, "isError": False},
+    }, monkeypatch, capsys)
+    updated = out["hookSpecificOutput"]["updatedToolOutput"]
+    assert len(updated["content"]) < len(long_text) // 3
+    assert updated["isError"] is False
+    log_path = updated["content"].split("full output: ")[1].splitlines()[0]
+    assert Path(log_path.strip()).read_text() == long_text  # 全文が退避されている
+
+
+def test_post_tool_short_output_untouched(env, monkeypatch, capsys):
+    out = run_hook("post_tool", {
+        "session_id": "s5", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "ls"},
+        "tool_output": {"content": "a\nb\n", "isError": False},
+    }, monkeypatch, capsys)
+    assert out is None
+
+
+def test_post_tool_records_read_then_guard_blocks_reread(env, monkeypatch, capsys, tmp_path):
+    f = tmp_path / "mod.py"
+    f.write_text("print('hi')\n")
+    assert run_hook("post_tool", {
+        "session_id": "s6", "cwd": str(tmp_path),
+        "tool_name": "Read", "tool_input": {"file_path": str(f)},
+        "tool_output": {"content": "…", "isError": False},
+    }, monkeypatch, capsys) is None
+    out = run_hook("guard", {
+        "session_id": "s6", "cwd": str(tmp_path),
+        "tool_name": "Read", "tool_input": {"file_path": str(f)},
+    }, monkeypatch, capsys)
+    assert "already in context" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+# ---------------------------------------------------------------- session_start.py
+
+def test_session_start_injects_creed(env, monkeypatch, capsys):
+    out = run_hook("session_start", {"session_id": "s7", "source": "startup"},
+                   monkeypatch, capsys)
+    assert "Frugal-context" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_session_start_clear_resets_state(env, monkeypatch, capsys):
+    sp = tslib.state_path("s8")
+    st = tslib.new_state()
+    st["denied_once"]["bash:npm install"] = True
+    assert tslib.save_state(sp, st)
+    run_hook("session_start", {"session_id": "s8", "source": "clear"}, monkeypatch, capsys)
+    assert tslib.load_state(sp)["denied_once"] == {}
+
+
+def test_session_start_resume_is_silent(env, monkeypatch, capsys):
+    out = run_hook("session_start", {"session_id": "s9", "source": "resume"},
+                   monkeypatch, capsys)
+    assert out is None
+
+
+# ---------------------------------------------------------------- context_probe.py
+
+def make_transcript(tmp_path, cache_read):
+    line = json.dumps({"type": "assistant", "message": {"usage": {
+        "input_tokens": 500, "output_tokens": 10,
+        "cache_read_input_tokens": cache_read, "cache_creation_input_tokens": 0}}})
+    p = tmp_path / "t.jsonl"
+    p.write_text(line + "\n")
+    return p
+
+
+def test_context_probe_nudges_once(env, monkeypatch, capsys, tmp_path):
+    tp = make_transcript(tmp_path, 120_000)
+    payload = {"session_id": "s10", "transcript_path": str(tp)}
+    out = run_hook("context_probe", payload, monkeypatch, capsys)
+    assert "100k" in out["hookSpecificOutput"]["additionalContext"]
+    assert run_hook("context_probe", payload, monkeypatch, capsys) is None
+
+
+def test_context_probe_quiet_below_threshold(env, monkeypatch, capsys, tmp_path):
+    tp = make_transcript(tmp_path, 10_000)
+    out = run_hook("context_probe", {"session_id": "s11", "transcript_path": str(tp)},
+                   monkeypatch, capsys)
+    assert out is None
+
+
+# ---------------------------------------------------------------- guardctl.py / audit.py
+
+def test_guardctl_off_on_status(env, capsys):
+    import guardctl
+    importlib.reload(guardctl)
+    assert guardctl.main(["guardctl.py", "off"]) == 0
+    assert guardctl.main(["guardctl.py", "status"]) == 0
+    assert "DISABLED" in capsys.readouterr().out
+    assert guardctl.main(["guardctl.py", "on"]) == 0
+    guardctl.main(["guardctl.py", "status"])
+    assert "ENABLED" in capsys.readouterr().out
+    assert guardctl.main(["guardctl.py", "bogus"]) == 1
+
+
+def test_audit_cli(env, capsys, tmp_path):
+    import audit
+    tp = make_transcript(tmp_path, 50_000)
+    assert audit.main(["audit.py", str(tp)]) == 0
+    out = capsys.readouterr().out
+    assert "token-saver audit" in out
+    assert audit.main(["audit.py", str(tmp_path / "nope.jsonl")]) == 1
