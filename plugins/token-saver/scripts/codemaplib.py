@@ -256,7 +256,33 @@ def render_outline(cmap: dict, rel: str) -> str:
     out = [f"{rel} — {len(f['symbols'])} symbols"]
     for kind, name, line, parent, sig, *_ in f["symbols"]:
         indent = "  " if parent else ""
-        out.append(f"{line:>5} {indent}{kind} {name}{sig}")
+        # A signature already names the symbol; the kind label adds nothing then.
+        label = f"{name}{sig}" if sig else f"{kind} {name}"
+        out.append(f"{line} {indent}{label}")
+    return "\n".join(out)
+
+
+def render_overview(cmap: dict, per_file: int = 6) -> str:
+    """One line per file: top-level symbol names, capped, public first, grouped
+    under shared directory headers. The whole-repo entry point — outline/doc/show
+    are the drill-downs, so names alone are enough here."""
+    files = cmap["files"]
+    out = [f"{len(files)} files — drill down: `outline <dir/file>` `doc|show <symbol>`"]
+    last_dir = None
+    for rel in sorted(files):
+        syms = [s for s in files[rel]["symbols"] if not s[PARENT]]
+        if not syms:
+            continue
+        d, base = os.path.split(rel)
+        if d != last_dir:
+            if d:
+                out.append(d + "/")
+            last_dir = d
+        ordered = sorted(syms, key=lambda s: s[NAME].startswith("_"))  # public first
+        names = " ".join(s[NAME] for s in ordered[:per_file])
+        extra = f" (+{len(syms) - per_file} more)" if len(syms) > per_file else ""
+        indent = "  " if d else ""
+        out.append(f"{indent}{base} ({len(files[rel]['symbols'])}): {names}{extra}")
     return "\n".join(out)
 
 
@@ -299,9 +325,46 @@ def symbol_body(cmap: dict, root: str, name: str) -> str:
     except OSError:
         return f"{rel}:{start} (file unreadable — Read it instead)"
     end = min(end, len(lines))
-    body = "\n".join(f"{n:>5} {lines[n - 1]}" for n in range(start, end + 1))
+    # The header carries the exact range, so body lines stay raw (no number column).
+    body = "\n".join(lines[start - 1:end])
     extra = f" (+{len(hits) - 1} more definitions: `find {name}`)" if len(hits) > 1 else ""
     return f"{rel}:{start}-{end}{extra}\n{body}"
+
+
+def symbol_doc(cmap: dict, root: str, name: str) -> str:
+    """Signature + docstring only — the understanding-phase view. `show` is for
+    when the body itself is needed (usually right before editing it)."""
+    hits = [(rel, s) for rel in sorted(cmap["files"])
+            for s in cmap["files"][rel]["symbols"] if s[NAME] == name]
+    if not hits:
+        return f"no symbol named '{name}' (try `find` for substring matches)"
+    rel, sym = hits[0]
+    start = sym[LINE]
+    end = (sym[END] if len(sym) > END and sym[END] else start)
+    try:
+        source = _read_text(os.path.join(root, rel))
+    except OSError:
+        return f"{rel}:{start} (file unreadable — Read it instead)"
+    lines = source.splitlines()
+    sig_lines: list = []
+    for n in range(start, min(start + 5, len(lines) + 1)):
+        sig_lines.append(lines[n - 1])
+        if lines[n - 1].rstrip().endswith((":", "{")):
+            break
+    doc = None
+    if rel.endswith(".py"):
+        try:
+            for node in ast.walk(ast.parse(source)):
+                if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                        and node.name == name and node.lineno == start):
+                    doc = ast.get_docstring(node)
+                    break
+        except (SyntaxError, ValueError):
+            pass
+    head = f"{rel}:{start}-{end}\n" + "\n".join(sig_lines)
+    if doc:
+        return f'{head}\n"""{doc}"""'
+    return f"{head}\n(no docstring — `show {name}` for the body)"
 
 
 def map_stats(cmap: dict) -> dict:

@@ -162,9 +162,48 @@ def test_symbol_body_generic_spans_to_next_symbol(tmp_path):
     assert "saveUser" not in out
 
 
+def test_symbol_doc_signature_and_docstring(tmp_path):
+    (tmp_path / "m.py").write_text(
+        'def build_thing(a, b=2):\n'
+        '    """Build the thing.\n\n    Slowly, with care."""\n'
+        '    return a + b\n')
+    m = cm.build_map(str(tmp_path))
+    out = cm.symbol_doc(m, str(tmp_path), "build_thing")
+    assert out.startswith("m.py:1-")
+    assert "def build_thing(a, b=2):" in out
+    assert "Build the thing." in out
+    assert "return a + b" not in out             # the body stays out — that's `show`
+
+
+def test_symbol_doc_without_docstring_points_to_show(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    out = cm.symbol_doc(m, str(tmp_path), "helper")
+    assert "def helper" in out
+    assert "show helper" in out                  # fallback hint to fetch the body
+
+
+def test_cli_doc(tmp_path, monkeypatch, capsys):
+    (tmp_path / "m.py").write_text('def d(x):\n    """Doc line."""\n    return x\n')
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    out = run_cli(["doc", "d", "--root", str(tmp_path)], monkeypatch, capsys)
+    assert "Doc line." in out and "return x" not in out
+
+
 def test_symbol_body_unknown_name(tmp_path):
     m = cm.build_map(str(tmp_path))
     assert "no symbol" in cm.symbol_body(m, str(tmp_path), "nope")
+
+
+def test_symbol_body_lines_are_raw_source(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    out = cm.symbol_body(m, str(tmp_path), "helper")
+    lines = out.split("\n")
+    assert lines[0].startswith("src/app.py:3-")   # the header carries the range …
+    assert "def helper(a, b=1):" in lines         # … so body lines stay raw, unnumbered
 
 
 def test_cli_show(tmp_path, monkeypatch, capsys):
@@ -261,6 +300,56 @@ def test_render_outline(tmp_path):
 def test_render_outline_unknown_file(tmp_path):
     m = cm.build_map(str(tmp_path))
     assert "not indexed" in cm.render_outline(m, "nope.py")
+
+
+def test_render_outline_drops_kind_when_signature_present(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    out = cm.render_outline(m, "src/app.py")
+    assert "def helper" not in out       # the signature already names it
+    assert "helper(a, b)" in out
+    assert "class Greeter" in out        # signature-less kinds keep their label
+
+
+# ---------------------------------------------------------------- overview
+
+def test_render_overview_lists_files_with_top_symbols(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    out = cm.render_overview(m)
+    assert "src/" in out and "util.ts" in out    # shared directories become group headers
+    app_line = next(l for l in out.splitlines() if "app.py" in l)
+    assert "helper" in app_line and "Greeter" in app_line and "fetch_all" in app_line
+    # methods stay below overview granularity
+    assert "greet" not in app_line.replace("Greeter", "")
+
+
+def test_render_overview_lists_public_symbols_first(tmp_path):
+    (tmp_path / "m.py").write_text(
+        "def _hidden(): pass\n" + "\n".join(f"def pub{i}(): pass" for i in range(8)))
+    m = cm.build_map(str(tmp_path))
+    out = cm.render_overview(m, per_file=8)
+    assert "pub7" in out                         # all public names fit …
+    assert "_hidden" not in out                  # … because privates yield their slot
+
+
+def test_render_overview_caps_symbols_per_file(tmp_path):
+    (tmp_path / "big.py").write_text("\n".join(f"def f{i}(): pass" for i in range(20)))
+    m = cm.build_map(str(tmp_path))
+    out = cm.render_overview(m, per_file=8)
+    assert "f0" in out and "f7" in out
+    assert "f19" not in out
+    assert "+12" in out                  # count of what was elided
+    assert "outline" in out              # tells the model how to dig deeper
+
+
+def test_cli_overview(tmp_path, monkeypatch, capsys):
+    make_project(tmp_path)
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    out = run_cli(["overview", "--root", str(tmp_path)], monkeypatch, capsys)
+    assert "app.py" in out and "helper" in out
 
 
 def test_find_symbol_exact_then_substring(tmp_path):

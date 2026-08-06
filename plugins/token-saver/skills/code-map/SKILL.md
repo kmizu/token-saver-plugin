@@ -2,7 +2,7 @@
 name: code-map
 description: Query the repo's code structure (symbols, outlines, callers) instead of reading files — codegraph-style token saving.
 disable-model-invocation: true
-argument-hint: "[build|stats|outline <file>|find <name>|show <name>|callers <name>]"
+argument-hint: "[build|stats|overview|outline <file>|find <name>|doc <name>|show <name>|callers <name>]"
 allowed-tools: Bash
 ---
 
@@ -32,9 +32,11 @@ For the rest of the session, before reading any file, ask whether a query answer
 
 | Question | Query |
 |---|---|
+| What's in this repo? (start here) | `codemap.py overview` |
 | Where is `X` defined? | `codemap.py find X` |
 | What's in this file? | `codemap.py outline <path>` |
-| What does `X` do? (one symbol's source) | `codemap.py show X` |
+| What does `X` do? (signature + docstring) | `codemap.py doc X` |
+| I'm about to change `X` (full body) | `codemap.py show X` |
 | Who calls `X`? (impact analysis) | `codemap.py callers X` |
 | How big is this repo's surface? | `codemap.py stats` |
 

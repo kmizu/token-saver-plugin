@@ -67,17 +67,35 @@ def main() -> None:
         trigger, head, tail = (
             (tslib.TRUNC_TRIGGER, tslib.TRUNC_HEAD, tslib.TRUNC_TAIL) if is_err
             else (tslib.TRUNC_TRIGGER_OK, tslib.TRUNC_HEAD_OK, tslib.TRUNC_TAIL_OK))
+        digest = hashlib.sha1(text[:4096].encode("utf-8", "replace")).hexdigest()[:10]
+        log_path = os.path.join(LOG_DIR, f"{session[:8] or 'sess'}-{digest}.log")
+        stashed = False
+
+        def stash():
+            nonlocal stashed
+            if not stashed:
+                os.makedirs(LOG_DIR, exist_ok=True)
+                with open(log_path, "w", encoding="utf-8", errors="replace") as f:
+                    f.write(text)
+                stashed = True
+
         final, _ = tslib.clean_output(text)
+        if not is_err:
+            collapsed, n = tslib.collapse_progress(final, log_path)
+            if n:
+                stash()          # every folded line stays recoverable
+                final = collapsed
         replacement, state = tslib.dedup_output(tool_input.get("command", ""), final, state)
         if replacement is not None:
             final = replacement
         elif len(final) > trigger:
-            digest = hashlib.sha1(text[:4096].encode("utf-8", "replace")).hexdigest()[:10]
-            log_path = os.path.join(LOG_DIR, f"{session[:8] or 'sess'}-{digest}.log")
-            os.makedirs(LOG_DIR, exist_ok=True)
-            with open(log_path, "w", encoding="utf-8", errors="replace") as f:
-                f.write(text)
-            final, _ = tslib.truncate_output(final, log_path, trigger=trigger, head=head, tail=tail)
+            stash()
+            if not is_err and tslib.looks_like_diff(final):
+                capped, _ = tslib.cap_diff(final, log_path)
+                final = capped if capped != final else tslib.truncate_output(
+                    final, log_path, trigger=trigger, head=head, tail=tail)[0]
+            else:
+                final, _ = tslib.truncate_output(final, log_path, trigger=trigger, head=head, tail=tail)
     elif tool == "Grep":
         final, _ = tslib.cap_grep(text)
     else:

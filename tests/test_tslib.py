@@ -537,3 +537,130 @@ def test_reset_context_memory_clears_edits():
 def test_add_saved_accumulates():
     st = tslib.add_saved(tslib.add_saved(fresh_state(), 100), 50)
     assert st["saved_chars"] == 150
+
+
+def test_show_of_just_edited_symbol_is_nudged_once():
+    st = tslib.record_edit(fresh_state(), "/p/mod.py", 111.0)
+    stat = FakeStat({"/p/mod.py": (True, 1_000, 111.0, 50)})
+    files = {"cap_grep": "/p/mod.py"}
+    cmd = "python3 x/codemap.py show cap_grep"
+    (a1, r1), st = tslib.check_bash(cmd, st, stat_fn=stat, symbol_file_fn=files.get)
+    assert a1 == "deny"
+    assert "context" in r1                       # "the new body is already in your context"
+    (a2, _), _ = tslib.check_bash(cmd, st, stat_fn=stat, symbol_file_fn=files.get)
+    assert a2 == "allow"                         # deny-once
+
+
+def test_show_of_unedited_symbol_is_allowed():
+    st = tslib.record_edit(fresh_state(), "/p/mod.py", 111.0)
+    stat = FakeStat({"/p/mod.py": (True, 1_000, 111.0, 50)})
+    (a, _), _ = tslib.check_bash("python3 x/codemap.py show other_fn", st,
+                                 stat_fn=stat, symbol_file_fn=lambda n: "/p/other.py")
+    assert a == "allow"
+
+
+def test_show_after_external_change_is_allowed():
+    st = tslib.record_edit(fresh_state(), "/p/mod.py", 111.0)
+    stat = FakeStat({"/p/mod.py": (True, 1_000, 222.0, 50)})   # changed since our Edit
+    (a, _), _ = tslib.check_bash("python3 x/codemap.py show cap_grep", st,
+                                 stat_fn=stat, symbol_file_fn=lambda n: "/p/mod.py")
+    assert a == "allow"
+
+
+# ---------------------------------------------------------------- progress collapse
+
+def test_collapse_progress_pytest_verbose():
+    text = ("===== test session starts =====\ncollected 30 items\n\n"
+            + "\n".join(f"tests/test_x.py::test_{i} PASSED [ {i}%]" for i in range(30))
+            + "\n\n===== 30 passed in 0.21s =====\n")
+    out, n = tslib.collapse_progress(text, "/log/p.log")
+    assert n == 30
+    assert "::test_3 " not in out                 # per-test lines are gone
+    assert "collected 30 items" in out            # headers survive
+    assert "30 passed in" in out                  # the summary survives
+    assert "/log/p.log" in out and "[token-saver]" in out
+
+
+def test_collapse_progress_never_touches_failures():
+    text = ("\n".join(f"t/a.py::test_{i} PASSED" for i in range(10))
+            + "\nt/a.py::test_bad FAILED\n1 failed, 10 passed\n")
+    out, n = tslib.collapse_progress(text, "/log/p.log")
+    assert "test_bad FAILED" in out
+
+
+def test_collapse_progress_small_output_untouched():
+    text = "tests/a.py::test_ok PASSED\n1 passed\n"
+    out, n = tslib.collapse_progress(text, "/log/p.log")
+    assert out == text and n == 0
+
+
+def test_collapse_progress_folds_runner_header_noise():
+    text = ("platform linux -- Python 3.11.4, pytest-8.0.0\ncachedir: .pytest_cache\n"
+            "rootdir: /repo\nplugins: cov-4.1\ncollected 9 items\n\n"
+            + "\n".join(f"t.py::t{i} PASSED" for i in range(9))
+            + "\n9 passed in 0.10s\n")
+    out, n = tslib.collapse_progress(text, "/l.log")
+    assert "cachedir" not in out and "plugins:" not in out
+    assert "collected 9 items" in out            # the counts stay
+    assert "9 passed" in out
+
+
+def test_collapse_progress_cargo_and_go():
+    text = ("\n".join(f"   Compiling crate{i} v0.1.0" for i in range(6))
+            + "\n--- PASS: TestA (0.00s)\n=== RUN   TestB\ntest util::t1 ... ok\n"
+            + "PASS\nok  \tpkg\t0.2s\n")
+    out, n = tslib.collapse_progress(text, "/l.log")
+    assert n >= 8
+    assert "ok  \tpkg" in out                     # the go summary line survives
+
+
+def test_dedup_output_ignores_own_log_path_digest():
+    pad = "x" * 300
+    a = (f"collected 5 items\n… [token-saver] 30 per-item progress lines omitted"
+         f" (run succeeded) — full list: /rt/logs/s1-0123456789.log\n"
+         f"5 passed in 0.10s\n{pad}")
+    b = a.replace("0123456789.log", "fedcba9876.log").replace("0.10s", "0.14s")
+    st = tslib.new_state()
+    _, st = tslib.dedup_output("pytest -v", a, st)
+    repl, _ = tslib.dedup_output("pytest -v", b, st)
+    assert repl is not None      # only our own log digest + timing differ -> still a repeat
+
+
+# ---------------------------------------------------------------- diff caps
+
+def make_diff(nfiles=2, hunks_per=5, lines_per=12):
+    parts = []
+    for f in range(nfiles):
+        parts += [f"diff --git a/f{f}.py b/f{f}.py", "index 111..222 100644",
+                  f"--- a/f{f}.py", f"+++ b/f{f}.py"]
+        for h in range(hunks_per):
+            start = 10 + h * 30
+            parts.append(f"@@ -{start},4 +{start},5 @@ def fn{h}():")
+            parts += [f"+    new line {f}-{h}-{k}" for k in range(lines_per)]
+    return "\n".join(parts) + "\n"
+
+
+def test_cap_diff_keeps_every_hunk_location():
+    text = make_diff()
+    out, omitted = tslib.cap_diff(text, "/log/d.log", full_chars=600)
+    assert len(out) < len(text)
+    assert omitted > 0
+    assert "@@ -10,4 +10,5 @@" in out             # the first hunk stays verbatim
+    assert "f1.py:@" in out                       # tail hunks become pointers
+    assert "/log/d.log" in out
+    for f in range(2):                            # every hunk start is present somewhere
+        for h in range(5):
+            start = 10 + h * 30
+            assert f"+{start},5" in out or f"@{start}" in out
+
+
+def test_cap_diff_short_diff_untouched():
+    text = make_diff(1, 1, 3)
+    out, omitted = tslib.cap_diff(text, "/l.log", full_chars=5_000)
+    assert out == text and omitted == 0
+
+
+def test_looks_like_diff():
+    assert tslib.looks_like_diff(make_diff())
+    assert not tslib.looks_like_diff("hello\nworld\n")
+    assert not tslib.looks_like_diff("a\n" * 500)

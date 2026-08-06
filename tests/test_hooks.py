@@ -255,7 +255,7 @@ def test_post_tool_caps_grep_flood_keeping_pointers(env, monkeypatch, capsys):
                         "isError": False},
     }, monkeypatch, capsys)
     content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
-    assert "+188 more" in content
+    assert f"+{200 - tslib.GREP_FULL_LINES} more" in content
     assert "f100.py:100" in content             # pointers survive the cap
     assert "more files" in content              # overlong pointer lists degrade to a count
 
@@ -319,6 +319,89 @@ def test_post_tool_keeps_more_of_error_output(env, monkeypatch, capsys):
     }, monkeypatch, capsys)
     content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
     assert 5_500 < len(content) < 8_500        # errors keep the generous head+tail
+
+
+def test_post_tool_collapses_green_test_progress(env, monkeypatch, capsys):
+    text = ("===== test session starts =====\ncollected 200 items\n\n"
+            + "\n".join(f"tests/test_m.py::test_case_{i} PASSED [ {i % 100}%]" for i in range(200))
+            + "\n\n===== 200 passed in 1.02s =====\n")
+    out = run_hook("post_tool", {
+        "session_id": "s40", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "pytest -v"},
+        "tool_output": {"content": text, "isError": False},
+    }, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert len(content) < 600                       # 200 PASSED lines -> one marker
+    assert "200 passed in" in content               # the summary survives
+    assert "::test_case_7 " not in content
+    log_path = content.split("full list: ")[1].split("\n")[0].strip()
+    assert Path(log_path).read_text() == text       # the per-test list is stashed, not lost
+
+
+def test_post_tool_failing_run_keeps_detail(env, monkeypatch, capsys):
+    text = ("\n".join(f"tests/test_m.py::test_case_{i} PASSED" for i in range(40))
+            + "\ntests/test_m.py::test_bad FAILED\nE  assert 1 == 2\n1 failed, 40 passed\n")
+    out = run_hook("post_tool", {
+        "session_id": "s41", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "pytest -v"},
+        "tool_output": {"content": text, "isError": True},
+    }, monkeypatch, capsys)
+    content = (out or {}).get("hookSpecificOutput", {}).get(
+        "updatedToolOutput", {}).get("content", text)
+    assert "test_bad FAILED" in content             # error runs are never collapsed
+    assert "::test_case_7 " in content
+
+
+def test_post_tool_caps_long_diff_keeping_hunk_pointers(env, monkeypatch, capsys):
+    parts = []
+    for f in range(3):
+        parts += [f"diff --git a/file{f}.py b/file{f}.py", f"--- a/file{f}.py", f"+++ b/file{f}.py"]
+        for h in range(6):
+            start = 5 + h * 40
+            parts.append(f"@@ -{start},3 +{start},9 @@")
+            parts += [f"+    added_{f}_{h}_{k} = compute_value({k})  # padpadpad" for k in range(9)]
+    text = "\n".join(parts) + "\n"
+    out = run_hook("post_tool", {
+        "session_id": "s42", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "git diff HEAD~1"},
+        "tool_output": {"content": text, "isError": False},
+    }, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert len(content) < len(text) // 2
+    assert "@@ -5,3 +5,9 @@" in content             # leading hunks verbatim
+    assert "file2.py:@" in content                  # the rest kept as hunk pointers
+    assert "full diff: " in content                 # full text is stashed with a path
+
+
+def test_guard_blocks_show_of_just_edited_symbol(env, monkeypatch, capsys, tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "mod.py").write_text("def target_fn():\n    return 1\n")
+    import codemaplib as cml
+    cml.save_map(cml.cache_path(str(proj)), cml.build_map(str(proj)))
+    run_hook("post_tool", {
+        "session_id": "s50", "cwd": str(proj),
+        "tool_name": "Edit", "tool_input": {"file_path": str(proj / "mod.py")},
+    }, monkeypatch, capsys)
+    out = run_hook("guard", {
+        "session_id": "s50", "cwd": str(proj),
+        "tool_name": "Bash",
+        "tool_input": {"command": "python3 /x/codemap.py show target_fn"},
+    }, monkeypatch, capsys)
+    hso = out["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny"
+    assert "already in your context" in hso["permissionDecisionReason"]
+
+
+def test_guard_show_without_codemap_cache_is_allowed(env, monkeypatch, capsys, tmp_path):
+    proj = tmp_path / "nocache"
+    proj.mkdir()
+    out = run_hook("guard", {
+        "session_id": "s51", "cwd": str(proj),
+        "tool_name": "Bash",
+        "tool_input": {"command": "python3 /x/codemap.py show anything"},
+    }, monkeypatch, capsys)
+    assert out is None                           # no cache -> resolve fails -> fail-open
 
 
 def test_guardctl_status_reports_savings(env, capsys):

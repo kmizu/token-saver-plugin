@@ -60,10 +60,12 @@ Hooks are registered in `hooks/hooks.json`. Skills live in `skills/*/SKILL.md`, 
   output changes — stale caches are reused via mtime and would silently keep the old shape.
 - **Output rewriting must be lossless or pointer-preserving**: dedup fires only when a
   command's output is identical up to volatile numbers (durations, hex addresses, clock
-  times — integer counts are deliberately never normalized); repeated-line collapse only
-  when the marker is shorter than what it replaces; grep caps keep every location as
-  file:line pointers; truncation must keep the full-log path. A rewrite that loses
-  unrecoverable information is a performance bug, not a saving.
+  times, our own stash-log digests — integer counts are deliberately never normalized);
+  repeated-line collapse only when the marker is shorter than what it replaces; grep caps
+  keep every location as file:line pointers; diff caps keep every hunk as a `file:@line`
+  pointer; progress collapse fires **only on successful commands** (`isError` false) and
+  must stash the full text first; truncation must keep the full-log path. A rewrite that
+  loses unrecoverable information is a performance bug, not a saving.
 
 ## Testing
 

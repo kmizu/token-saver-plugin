@@ -11,9 +11,9 @@ import sys
 _CODEMAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codemap.py")
 
 CREED = f"""[token-saver] Frugal-context rules (hooks enforce these; deny reasons show the fix):
-- Structure questions (where is X defined / who calls X / file outline / one function's body):
-  run `python3 {_CODEMAP} find|callers|outline|show <arg>` — pointers or a single symbol
-  instead of reading whole files.
+- Understand the repo top-down: `python3 {_CODEMAP} overview` once, then
+  find|callers|outline <arg> for structure, `doc <symbol>` for what something does,
+  `show <symbol>` only for the body you are about to change — never whole-file Reads.
 - Locate before reading: Grep/Glob or codemap first, then Read slices (offset/limit) of big files.
 - Never re-read unchanged files. Never cat lockfiles/minified/vendored code.
 - Long commands: append `2>&1 | tail -40`. Oversized outputs are auto-truncated; full log path is shown in the result.

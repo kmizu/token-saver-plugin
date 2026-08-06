@@ -166,10 +166,25 @@ def add_saved(state: dict, chars: int) -> dict:
 
 # ---------------------------------------------------------------- Bash
 
-def check_bash(command: str, state: dict, stat_fn=default_stat):
+def check_bash(command: str, state: dict, stat_fn=default_stat, symbol_file_fn=None):
     if not state.get("enabled", True):
         return _allow(state)
     cmd = command.strip()
+
+    # `codemap show` of a symbol whose file was just edited is the same waste as
+    # re-Reading right after an Edit: the new body is already in the context.
+    m = re.search(r"codemap(?:\.py)?\s+show\s+([A-Za-z_]\w*)", cmd)
+    if m and symbol_file_fn:
+        try:
+            f = symbol_file_fn(m.group(1))
+        except Exception:
+            f = None
+        if f and f in state.get("edits", {}):
+            _, _, mtime, _ = stat_fn(f)
+            if state["edits"][f] == mtime:   # unchanged since our Edit; else it's a real read
+                return _soft_deny(
+                    state, f"showedit:{m.group(1)}",
+                    f"You just edited {os.path.basename(f)}; the new body is already in your context.")
 
     # --- hard guards (always deny, suggest an alternative) ---
     pager = re.search(r"(^|[;&|]\s*)(cat|bat|less|more)\s", cmd)
@@ -288,11 +303,14 @@ DEDUP_MIN_CHARS = 300   # dedup only pays off above this size
 DEDUP_KEEP = 50         # commands remembered per session for dedup
 CAP_GREP_LINES = 60
 CAP_GLOB_LINES = 40
-GREP_FULL_LINES = 12    # grep lines shown with match text; the rest become pointers
+GREP_FULL_LINES = 6     # grep lines shown with match text; the rest become pointers
 
 # Numbers that change between otherwise-identical runs: durations, hex addresses,
-# clock times. Integers (counts!) are deliberately NOT normalized.
-VOLATILE_RE = re.compile(r"(\d+\.\d+\s?m?s\b|0x[0-9a-fA-F]{4,}|\d{2}:\d{2}:\d{2})")
+# clock times, and the digest in our own stash-log filenames (it hashes the raw
+# output, so it shifts with the timings). Integers (counts!) are deliberately
+# NOT normalized.
+VOLATILE_RE = re.compile(
+    r"(\d+\.\d+\s?m?s\b|0x[0-9a-fA-F]{4,}|\d{2}:\d{2}:\d{2}|[0-9a-f]{10}\.log\b)")
 POINTER_RE = re.compile(r"([^\s:]+):(\d+)")
 
 
@@ -398,6 +416,115 @@ def cap_grep(text: str, full_lines: int = GREP_FULL_LINES):
     capped = ("\n".join(head)
               + f"\n… [token-saver] +{len(tail)} more matches, pointers only: {pointers}")
     return capped, len(tail)
+
+
+# ---------------------------------------------------------------- progress collapse
+
+# Per-item progress lines of common runners: pytest -v passes, jest/vitest checks,
+# go test RUN/PASS, cargo compile/test-ok lines — plus runner header noise
+# (cachedir/plugins/platform). Failure lines never match, and the collapse only
+# runs on successful commands anyway.
+PROGRESS_LINE_RE = re.compile(
+    r"^(\S+::\S+\s+(PASSED|XPASS|SKIPPED)\b"
+    r"|\s*[✓√]\s"
+    r"|=== RUN\s|--- PASS:\s"
+    r"|\s*(Compiling|Checking|Fresh|Downloading|Downloaded)\s"
+    r"|test\s+\S+\s+\.\.\.\s+ok$"
+    r"|platform\s+\S+\s+--\s|cachedir:|rootdir:|plugins:|metadata:"
+    r")"
+)
+PROGRESS_MIN = 5   # fewer matching lines than this are not worth a marker
+
+
+def collapse_progress(text: str, log_path: str):
+    """(collapsed, removed_line_count): on a successful run, fold per-item progress
+    lines (PASSED lists, compile progress) into one marker. Headers, summaries and
+    anything unrecognized stay; the full list lives on in log_path (the caller
+    stashes it), so this is pointer-preserving, not lossy."""
+    lines = text.split("\n")
+    kept: list = []
+    marker_at = None
+    removed = 0
+    for ln in lines:
+        if PROGRESS_LINE_RE.match(ln):
+            if marker_at is None:
+                marker_at = len(kept)
+                kept.append("")
+            removed += 1
+        else:
+            kept.append(ln)
+    if removed < PROGRESS_MIN:
+        return text, 0
+    kept[marker_at] = (f"… [token-saver] {removed} per-item progress lines omitted"
+                       f" (run succeeded) — full list: {log_path}")
+    out = "\n".join(kept)
+    if len(out) >= len(text):
+        return text, 0
+    return out, removed
+
+
+# ---------------------------------------------------------------- diff caps
+
+DIFF_FULL_CHARS = 1_200      # verbatim budget before hunks degrade to pointers
+DIFF_POINTER_CHARS = 600     # budget for the pointer list (the log has every hunk anyway)
+DIFF_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
+DIFF_FILE_RE = re.compile(r"^diff --git a/\S+ b/(\S+)")
+
+
+def looks_like_diff(text: str) -> bool:
+    head = text[:2_000]
+    return head.startswith(("diff --git", "--- ")) or ("\n+++ " in head and "\n@@ -" in head)
+
+
+def cap_diff(text: str, log_path: str, full_chars: int = DIFF_FULL_CHARS):
+    """(capped, omitted_hunks): keep leading hunks verbatim; the rest become
+    file:@start pointers. Every hunk location survives — unlike blind head+tail
+    truncation, which silently drops middle hunks. Full diff stays in log_path."""
+    if len(text) <= full_chars:
+        return text, 0
+    lines = text.rstrip("\n").split("\n")
+    out: list = []
+    used = 0
+    pointers: list = []          # (file, new-file start line) in order
+    cur_file = "?"
+    verbatim = True
+    for ln in lines:
+        mf = DIFF_FILE_RE.match(ln)
+        if mf:
+            cur_file = mf.group(1)
+        mh = DIFF_HUNK_RE.match(ln)
+        if verbatim and mh and used + len(ln) > full_chars:
+            verbatim = False     # degrade at a hunk boundary so kept hunks stay whole
+        elif verbatim and used > full_chars * 3:
+            verbatim = False     # one giant hunk: cut mid-hunk rather than keep it all
+            out.append("… [token-saver] rest of this hunk only in the full diff")
+        if verbatim:
+            out.append(ln)
+            used += len(ln) + 1
+        elif mh:
+            pointers.append((cur_file, mh.group(1)))
+    if verbatim:
+        return text, 0           # nothing was degraded; leave the diff whole
+    if not pointers:
+        capped = "\n".join(out) + f"\n… [token-saver] diff truncated — full diff: {log_path}"
+        return capped, 0
+    grouped: dict = {}
+    for f, s in pointers:
+        grouped.setdefault(f, []).append(s)
+    parts = [f"{f}:@" + ",@".join(ss) for f, ss in grouped.items()]
+    plist = " ".join(parts)
+    if len(plist) > DIFF_POINTER_CHARS:
+        kept, n = [], 0
+        for p in parts:
+            if n + len(p) > DIFF_POINTER_CHARS:
+                break
+            kept.append(p)
+            n += len(p) + 1
+        plist = " ".join(kept) + f" … (+{len(parts) - len(kept)} more files)"
+    capped = ("\n".join(out)
+              + f"\n… [token-saver] +{len(pointers)} more hunks as pointers"
+              f" (full diff: {log_path}): {plist}")
+    return capped, len(pointers)
 
 
 # ---------------------------------------------------------------- output truncation

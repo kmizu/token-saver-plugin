@@ -29,9 +29,23 @@ def main() -> None:
     sp = tslib.state_path(data.get("session_id", ""))
     state = tslib.load_state(sp)
 
+    def symbol_file_fn(name):
+        """Resolve a symbol to its file via the codemap cache. Load only — never
+        build here: guards must stay instant. No cache -> None -> allow."""
+        import codemaplib as cml
+        cmap = cml.load_map(cml.cache_path(os.path.abspath(cwd)))
+        if not cmap:
+            return None
+        for rel in sorted(cmap["files"]):
+            for s in cmap["files"][rel]["symbols"]:
+                if s[cml.NAME] == name:
+                    return os.path.join(cmap["root"], rel)
+        return None
+
     if tool == "Bash":
         (action, reason), state = tslib.check_bash(
-            tool_input.get("command", ""), state, stat_fn=stat_fn)
+            tool_input.get("command", ""), state, stat_fn=stat_fn,
+            symbol_file_fn=symbol_file_fn)
     elif tool == "Read":
         (action, reason), state = tslib.check_read(
             tool_input, state, stat_fn=stat_fn, codemap_cmd=CODEMAP_CMD)
