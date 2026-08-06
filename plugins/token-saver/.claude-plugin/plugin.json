@@ -2,7 +2,7 @@
   "name": "token-saver",
   "displayName": "Token Saver",
   "description": "Deterministic token-saving harness for Claude Code: hooks that block wasteful tool calls, auto-truncate oversized outputs before they reach context, and warn on context pressure; plus an audit skill and cheap scout/digest subagents.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": { "name": "kmizu" },
   "license": "MIT",
   "keywords": ["tokens", "cost", "efficiency", "hooks", "context"]
