@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 
 # ---------------------------------------------------------------- 定数
 
@@ -69,12 +70,12 @@ def new_state() -> dict:
 
 
 def runtime_base_dir() -> str:
-    """state/ログの置き場。XDG_RUNTIME_DIR が使えない環境（WSL2 等）は /tmp に退避。"""
+    """state/ログの置き場。XDG_RUNTIME_DIR が使えない環境（WSL2/Windows 等）は OS の tempdir に退避。"""
     root = os.environ.get("XDG_RUNTIME_DIR")
     if root and os.path.isdir(root) and os.access(root, os.W_OK):
         return os.path.join(root, "claude-token-saver")
     uid = os.getuid() if hasattr(os, "getuid") else 0
-    return os.path.join("/tmp", f"claude-token-saver-{uid}")
+    return os.path.join(tempfile.gettempdir(), f"claude-token-saver-{uid}")
 
 
 def state_path(session_id: str, base_dir: str | None = None) -> str:

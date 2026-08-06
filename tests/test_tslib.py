@@ -351,6 +351,23 @@ def test_truncate_cuts_on_line_boundaries():
         assert len(chunk) <= 120  # 行の途中で切って断片を作らない
 
 
+# ---------------------------------------------------------------- runtime_base_dir
+
+def test_runtime_base_dir_falls_back_to_os_tempdir(monkeypatch, tmp_path):
+    """Windows には /tmp が無い。フォールバックは OS の tempdir を使うこと。"""
+    import tempfile
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    base = tslib.runtime_base_dir()
+    assert base.startswith(str(tmp_path))
+    assert "claude-token-saver" in base
+
+
+def test_runtime_base_dir_prefers_valid_xdg(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert tslib.runtime_base_dir() == str(tmp_path / "claude-token-saver")
+
+
 # ---------------------------------------------------------------- codemap 連携
 
 def test_read_soft_deny_mentions_codemap_when_available():

@@ -43,7 +43,8 @@ claude plugin validate .                        # マーケットプレイス検
   ソフトガード放棄も同じ理由。消さないこと）。
 - **deny 理由は短く＋次の一手つき**: 理由文はそのままモデルの文脈に入る＝トークンを食う。
 - **state の置き場**: `tslib.runtime_base_dir()`。WSL2 では XDG_RUNTIME_DIR が存在しない
-  ことがあるので /tmp フォールバックが必須（実際に踏んだバグ）。
+  ことがある（実際に踏んだバグ）ので、フォールバックは `tempfile.gettempdir()`。
+  /tmp 決め打ちにしないこと——Windows ネイティブには /tmp が無い。
 - **スキルは `disable-model-invocation: true`**: 常駐トークンをゼロにするため。外すな。
 - SessionStart の `source=clear/compact` で state をリセットする。compaction 後は文脈が
   消えるので、再読ガードを維持すると正当な Read を弾いてしまう。
