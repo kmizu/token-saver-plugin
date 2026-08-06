@@ -29,8 +29,11 @@ Token leaks in agentic sessions come from a handful of predictable places:
 | Leak source | Countermeasure | Mechanism |
 |---|---|---|
 | Huge tool results (cat of lockfiles, full-file reads, unbounded grep) | Block upfront, suggest a cheaper alternative | PreToolUse hook (`guard.py`) |
-| Long command output (build/test logs) | Truncate **before** it reaches context; full text saved to a file | PostToolUse `updatedToolOutput` (`post_tool.py`) |
+| Long command output (build/test logs) | ANSI-strip + collapse repeated lines (lossless), then truncate **before** it reaches context; full text saved to a file | PostToolUse `updatedToolOutput` (`post_tool.py`) |
+| Re-running a command whose output didn't change (pytest, git diff …) | Byte-identical repeats become a one-line "nothing changed" | PostToolUse dedup |
+| Grep/Glob result floods | Cap the list, count the rest | PostToolUse |
 | Re-reading unchanged files | mtime tracking, deny-once | PreToolUse + PostToolUse |
+| Re-reading a file right after editing it | "Edit already applied; Read a slice if you must" nudge, deny-once | PreToolUse + PostToolUse |
 | Write re-emitting whole files (output tokens cost ~5x input) | Steer to Edit | PreToolUse hook |
 | Exploration polluting the main context | Delegate to disposable cheap subagents | `scout` / `digest` agents (haiku) |
 | The explore loop itself (read → grep → read again) | Replace with code-graph queries | `codemap.py` CLI + `/token-saver:code-map` skill |
@@ -45,6 +48,9 @@ Principles:
   through. No fights with the model.
 - **Fail-open.** A harness bug must never break the session. Where state cannot be persisted,
   soft guards disable themselves to structurally rule out infinite deny loops.
+- **Output rewriting is lossless or pointer-preserving.** ANSI/dup-collapsing removes nothing
+  the model needs; dedup fires only on byte-identical repeats; truncation always links the
+  stashed full text. Savings that cost correctness are not savings.
 - **The harness itself is light.** Skills use `disable-model-invocation: true`, so the standing
   cost is just the creed plus two agent descriptions.
 
@@ -54,10 +60,10 @@ Principles:
 |---|---|
 | `/token-saver:token-audit` | Token breakdown for this session (top 10 heaviest tool results, re-read files, cache efficiency) + suggestions |
 | `/token-saver:token-diet` | Apply the frugal-context playbook |
-| `/token-saver:token-diet off` / `on` / `status` | Disable / re-enable / inspect all guards |
+| `/token-saver:token-diet off` / `on` / `status` | Disable / re-enable / inspect guards + the savings meter (tokens trimmed by hooks) |
 | `/token-saver:code-map find <name>` | Where is this symbol defined — file:line, without reading files |
 | `/token-saver:code-map outline <file>` | Symbol outline of a file (replaces a full-file read) |
-| `/token-saver:code-map callers <fn>` | Project-internal call sites = impact analysis (cross-file edges: Python) |
+| `/token-saver:code-map callers <fn>` | Project-internal call sites = impact analysis (all indexed languages) |
 
 Day to day you do nothing: guards and truncation fire automatically. Truncated outputs show
 the path of the full log, which can be grepped when needed.
@@ -70,8 +76,10 @@ No external indexer, no MCP server — zero dependencies, zero standing tokens.
 
 - **Nodes** = symbols. Python via `ast` (accurate), JS/TS/Rust/Go/Java/Scala/Kotlin/Ruby via
   lightweight regexes.
-- **Edges** = calls, with **noise removal** (the key to precision per the article): builtins are
-  dropped at extraction time, calls to anything not defined in the project at query time.
+- **Edges** = calls, in every indexed language (Python via `ast`, the rest via a
+  name-before-paren scan). **Noise removal** is the key to precision per the article:
+  builtins/syntax keywords are dropped at extraction time, calls to anything not defined in
+  the project at query time.
 - The index refreshes incrementally by mtime on every query; the cache lives in the runtime
   dir and never touches your working tree.
 - Guard denials for oversized reads point to `codemap outline` as the next move, and the

@@ -53,7 +53,7 @@ def main() -> None:
     elif args.cmd == "callers":
         rows = cm.find_callers(cmap, args.arg)
         print("\n".join(f"{r}:{ln}" for r, ln in rows)
-              or f"no project-internal callers of '{args.arg}' (cross-file edges: Python only)")
+              or f"no project-internal callers of '{args.arg}' found")
 
 
 if __name__ == "__main__":

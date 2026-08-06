@@ -89,7 +89,7 @@ def test_extract_python_syntax_error_falls_back_to_regex():
 # ---------------------------------------------------------------- other languages (regex)
 
 def test_extract_generic_ts():
-    kinds = {s[cm.NAME]: s[cm.KIND] for s in cm.extract_generic(TS_SRC, "ts")}
+    kinds = {s[cm.NAME]: s[cm.KIND] for s in cm.extract_generic(TS_SRC, "ts")[0]}
     assert kinds["loadUser"] == "function"
     assert kinds["saveUser"] == "function"   # arrow const
     assert kinds["UserStore"] == "class"
@@ -97,7 +97,7 @@ def test_extract_generic_ts():
 
 
 def test_extract_generic_rust():
-    syms = cm.extract_generic(RS_SRC, "rust")
+    syms, _ = cm.extract_generic(RS_SRC, "rust")
     pairs = {(s[cm.KIND], s[cm.NAME]) for s in syms}
     assert ("fn", "parse_all") in pairs
     assert ("struct", "Node") in pairs
@@ -106,11 +106,37 @@ def test_extract_generic_rust():
 
 
 def test_extract_generic_go():
-    syms = cm.extract_generic(GO_SRC, "go")
+    syms, _ = cm.extract_generic(GO_SRC, "go")
     pairs = {(s[cm.KIND], s[cm.NAME]) for s in syms}
     assert ("func", "Load") in pairs
     assert ("func", "Save") in pairs         # method with a receiver
     assert ("type", "Store") in pairs
+
+
+def test_extract_generic_records_calls_raw():
+    _, calls = cm.extract_generic(TS_SRC, "ts")
+    names = [c[0] for c in calls]
+    assert "post" in names       # api.post(u) — stored raw; project filtering happens at query time
+    assert "if" not in names
+    assert "async" not in names  # syntax keywords never become edges
+
+
+def test_extract_generic_skips_comment_lines():
+    _, calls = cm.extract_generic("// loadUser()\n/* helper() */\n", "ts")
+    assert calls == []
+
+
+def test_generic_cross_file_callers(tmp_path):
+    (tmp_path / "a.ts").write_text("export function loadUser(id) {}\n")
+    (tmp_path / "b.ts").write_text("const r = loadUser('1')\n")
+    m = cm.build_map(str(tmp_path))
+    assert ("b.ts", 1) in cm.find_callers(m, "loadUser")
+
+
+def test_load_map_rejects_stale_version(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text('{"version": 1, "files": {}}')
+    assert cm.load_map(str(p)) is None
 
 
 # ---------------------------------------------------------------- build_map

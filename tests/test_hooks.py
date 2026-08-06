@@ -216,3 +216,90 @@ def test_session_start_creed_mentions_codemap(env, monkeypatch, capsys):
     out = run_hook("session_start", {"session_id": "s21", "source": "startup"},
                    monkeypatch, capsys)
     assert "codemap.py" in out["hookSpecificOutput"]["additionalContext"]
+
+
+# ---------------------------------------------------------------- output hygiene / dedup / caps
+
+def test_post_tool_cleans_ansi_and_repeats(env, monkeypatch, capsys):
+    noisy = "\x1b[32mok\x1b[0m\n" + "same line\n" * 40 + "end\n"
+    out = run_hook("post_tool", {
+        "session_id": "s30", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "fake progress"},
+        "tool_output": {"content": noisy, "isError": False},
+    }, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert "\x1b" not in content
+    assert content.count("same line") == 1
+    assert "40x" in content
+
+
+def test_post_tool_dedups_identical_repeat(env, monkeypatch, capsys):
+    payload = {
+        "session_id": "s31", "cwd": "/tmp",
+        "tool_name": "Bash", "tool_input": {"command": "git diff"},
+        "tool_output": {"content": "\n".join(f"diff line {i}" for i in range(60)),
+                        "isError": False},
+    }
+    assert run_hook("post_tool", payload, monkeypatch, capsys) is None
+    out = run_hook("post_tool", payload, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert "identical" in content
+    assert len(content) < 200
+
+
+def test_post_tool_caps_grep_flood(env, monkeypatch, capsys):
+    out = run_hook("post_tool", {
+        "session_id": "s32", "cwd": "/tmp",
+        "tool_name": "Grep", "tool_input": {"pattern": "x"},
+        "tool_output": {"content": "\n".join(f"f.py:{i}: x" for i in range(200)),
+                        "isError": False},
+    }, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert "+140 more" in content
+
+
+def test_post_tool_caps_glob_flood(env, monkeypatch, capsys):
+    out = run_hook("post_tool", {
+        "session_id": "s33", "cwd": "/tmp",
+        "tool_name": "Glob", "tool_input": {"pattern": "**/*.py"},
+        "tool_output": {"content": "\n".join(f"/p/f{i}.py" for i in range(100)),
+                        "isError": False},
+    }, monkeypatch, capsys)
+    content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert "+60 more" in content
+
+
+def test_post_tool_short_grep_untouched(env, monkeypatch, capsys):
+    assert run_hook("post_tool", {
+        "session_id": "s34", "cwd": "/tmp",
+        "tool_name": "Grep", "tool_input": {"pattern": "x"},
+        "tool_output": {"content": "a.py:1: x\n", "isError": False},
+    }, monkeypatch, capsys) is None
+
+
+def test_edit_then_full_read_is_nudged_once(env, monkeypatch, capsys, tmp_path):
+    f = tmp_path / "mod.py"
+    f.write_text("print('v2')\n")
+    assert run_hook("post_tool", {
+        "session_id": "s35", "cwd": str(tmp_path),
+        "tool_name": "Edit", "tool_input": {"file_path": str(f)},
+        "tool_output": {"content": "ok", "isError": False},
+    }, monkeypatch, capsys) is None
+    out = run_hook("guard", {
+        "session_id": "s35", "cwd": str(tmp_path),
+        "tool_name": "Read", "tool_input": {"file_path": str(f)},
+    }, monkeypatch, capsys)
+    assert "Edit" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert run_hook("guard", {
+        "session_id": "s35", "cwd": str(tmp_path),
+        "tool_name": "Read", "tool_input": {"file_path": str(f)},
+    }, monkeypatch, capsys) is None
+
+
+def test_guardctl_status_reports_savings(env, capsys):
+    sp = tslib.state_path("s36")
+    assert tslib.save_state(sp, tslib.add_saved(tslib.new_state(), 8_000))
+    import guardctl
+    importlib.reload(guardctl)
+    guardctl.main(["guardctl.py", "status"])
+    assert "hook savings" in capsys.readouterr().out

@@ -385,3 +385,107 @@ def test_read_soft_deny_without_codemap_keeps_generic_hint():
         {"file_path": "/p/big.py"}, fresh_state(), stat_fn=stat)
     assert action == "deny"
     assert "Grep" in reason
+
+
+# ---------------------------------------------------------------- output hygiene
+
+def test_clean_output_strips_ansi():
+    cleaned, removed = tslib.clean_output("\x1b[32mPASS\x1b[0m ok\nplain")
+    assert "\x1b" not in cleaned
+    assert "PASS ok" in cleaned
+    assert removed > 0
+
+
+def test_clean_output_collapses_repeated_lines():
+    text = "\n".join(["progress 50%"] * 30 + ["done"])
+    cleaned, removed = tslib.clean_output(text)
+    assert cleaned.count("progress 50%") == 1
+    assert "30x" in cleaned
+    assert "done" in cleaned
+    assert removed > 0
+
+
+def test_clean_output_keeps_clean_text_intact():
+    assert tslib.clean_output("a\nb\nc") == ("a\nb\nc", 0)
+
+
+def test_clean_output_leaves_blank_runs_and_short_runs_alone():
+    text = "a\n\n\n\n\n\nb\nxx\nxx\nxx"          # blanks + a run shorter than the payoff point
+    cleaned, _ = tslib.clean_output(text)
+    assert cleaned == text
+
+
+def test_dedup_output_replaces_second_identical_run():
+    st = fresh_state()
+    out = "x" * 500
+    first, st = tslib.dedup_output("git diff", out, st)
+    assert first is None
+    second, _ = tslib.dedup_output("git diff", out, st)
+    assert second is not None
+    assert "identical" in second
+    assert len(second) < 200
+
+
+def test_dedup_output_skips_small_or_changed_output():
+    st = fresh_state()
+    assert tslib.dedup_output("ls", "tiny", st)[0] is None
+    _, st = tslib.dedup_output("git diff", "x" * 500, st)
+    again, _ = tslib.dedup_output("git diff", "y" * 500, st)
+    assert again is None
+
+
+def test_dedup_output_state_is_bounded():
+    st = fresh_state()
+    for i in range(tslib.DEDUP_KEEP + 10):
+        _, st = tslib.dedup_output(f"cmd{i}", "z" * 400, st)
+    assert len(st["bash_out"]) <= tslib.DEDUP_KEEP
+
+
+def test_cap_lines_keeps_head_and_counts_rest():
+    text = "\n".join(f"m{i}" for i in range(100))
+    capped, omitted = tslib.cap_lines(text, 60)
+    assert omitted == 40
+    assert "+40 more" in capped
+    assert capped.splitlines()[0] == "m0"
+    assert len(capped.splitlines()) <= 62
+
+
+def test_cap_lines_short_untouched():
+    assert tslib.cap_lines("a\nb", 60) == ("a\nb", 0)
+
+
+# ---------------------------------------------------------------- post-edit re-read
+
+def test_read_right_after_edit_is_soft_denied_once():
+    st = tslib.record_edit(fresh_state(), "/p/mod.py", 111.0)
+    stat = FakeStat({"/p/mod.py": (True, 1_000, 111.0, 50)})
+    (a1, r1), st = tslib.check_read({"file_path": "/p/mod.py"}, st, stat_fn=stat)
+    assert a1 == "deny"
+    assert "Edit" in r1
+    (a2, _), _ = tslib.check_read({"file_path": "/p/mod.py"}, st, stat_fn=stat)
+    assert a2 == "allow"
+
+
+def test_read_after_external_change_is_allowed():
+    st = tslib.record_edit(fresh_state(), "/p/mod.py", 111.0)
+    stat = FakeStat({"/p/mod.py": (True, 1_000, 222.0, 50)})
+    (a, _), _ = tslib.check_read({"file_path": "/p/mod.py"}, st, stat_fn=stat)
+    assert a == "allow"
+
+
+def test_sliced_read_after_edit_is_allowed():
+    st = tslib.record_edit(fresh_state(), "/p/mod.py", 111.0)
+    stat = FakeStat({"/p/mod.py": (True, 1_000, 111.0, 50)})
+    (a, _), _ = tslib.check_read(
+        {"file_path": "/p/mod.py", "offset": 100, "limit": 40}, st, stat_fn=stat)
+    assert a == "allow"
+
+
+def test_reset_context_memory_clears_edits():
+    st = tslib.record_edit(fresh_state(), "/p/x", 1.0)
+    assert tslib.reset_context_memory(st)["edits"] == {}
+
+
+def test_add_saved_accumulates():
+    st = tslib.add_saved(tslib.add_saved(fresh_state(), 100), 50)
+    assert st["saved_chars"] == 150

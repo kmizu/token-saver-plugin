@@ -13,6 +13,7 @@ Design principles:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -67,7 +68,8 @@ RETRY_HINT = "Retry the same call once to override."
 # ---------------------------------------------------------------- state
 
 def new_state() -> dict:
-    return {"enabled": True, "denied_once": {}, "reads": {}, "nudged": []}
+    return {"enabled": True, "denied_once": {}, "reads": {}, "edits": {},
+            "nudged": [], "bash_out": {}, "saved_chars": 0}
 
 
 def runtime_base_dir() -> str:
@@ -147,9 +149,19 @@ def record_read(state: dict, path: str, mtime: float, full: bool) -> dict:
     return {**state, "reads": reads}
 
 
+def record_edit(state: dict, path: str, mtime: float) -> dict:
+    """Remember the post-Edit mtime so an immediate full re-read can be nudged."""
+    return {**state, "edits": {**state.get("edits", {}), path: mtime}}
+
+
 def reset_context_memory(state: dict) -> dict:
     """After compaction / clear: the context is gone, so lift the re-read guards and nudges."""
-    return {**state, "reads": {}, "nudged": [], "denied_once": {}}
+    return {**state, "reads": {}, "edits": {}, "nudged": [], "denied_once": {}}
+
+
+def add_saved(state: dict, chars: int) -> dict:
+    """Accumulate characters kept out of the context by output rewriting."""
+    return {**state, "saved_chars": state.get("saved_chars", 0) + max(0, chars)}
 
 
 # ---------------------------------------------------------------- Bash
@@ -226,6 +238,12 @@ def check_read(tool_input: dict, state: dict, stat_fn=default_stat,
             "File unchanged and already in context from an earlier Read.",
         )
 
+    if exists and state.get("edits", {}).get(path) == mtime:
+        return _soft_deny(
+            state, f"reread-edit:{path}:{mtime}",
+            "Edit already applied; trust it, or Read just a slice (offset/limit) around the change.",
+        )
+
     if exists and lines > SOFT_READ_LINES:
         if codemap_cmd:
             hint = f"{lines} lines; outline first: `{codemap_cmd} outline {path}`, then Read slices."
@@ -258,6 +276,73 @@ def check_write(tool_input: dict, state: dict, stat_fn=default_stat):
             "Prefer Edit for existing files: Write re-emits the whole file (output tokens cost ~5x input).",
         )
     return _allow(state)
+
+
+# ---------------------------------------------------------------- output hygiene
+
+# CSI / OSC / two-byte escape sequences (colors, cursor moves, hyperlinks)
+ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+REPEAT_MIN = 4          # collapse runs of at least this many identical lines
+DEDUP_MIN_CHARS = 300   # dedup only pays off above this size
+DEDUP_KEEP = 50         # commands remembered per session for dedup
+CAP_GREP_LINES = 60
+CAP_GLOB_LINES = 40
+
+
+def clean_output(text: str):
+    """(cleaned, removed_chars): strip ANSI escapes and collapse runs of identical
+    non-blank lines. Lossless — nothing the model needs is removed."""
+    cleaned = ANSI_RE.sub("", text)
+    lines = cleaned.split("\n")
+    out: list = []
+    i = 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and lines[j] == lines[i]:
+            j += 1
+        run = j - i
+        marker = f"… [token-saver] line above repeated {run}x"
+        # Collapse only when the marker is actually shorter than what it replaces.
+        if run >= REPEAT_MIN and lines[i].strip() and (run - 1) * (len(lines[i]) + 1) > len(marker):
+            out.append(lines[i])
+            out.append(marker)
+        else:
+            out.extend(lines[i:j])
+        i = j
+    collapsed = "\n".join(out)
+    return collapsed, len(text) - len(collapsed)
+
+
+def dedup_output(command: str, text: str, state: dict):
+    """Byte-identical repeat of the same command's output -> one-line replacement.
+
+    (replacement | None, new_state). Exact match only, so no information is lost:
+    "nothing changed since the last run" is the entire message.
+    """
+    if len(text) < DEDUP_MIN_CHARS:
+        return None, state
+    cmd_key = hashlib.sha1(command.strip().encode("utf-8", "replace")).hexdigest()[:12]
+    out_key = hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12]
+    seen = state.get("bash_out", {})
+    if seen.get(cmd_key) == out_key:
+        lines = text.count("\n") + 1
+        return (f"[token-saver] output is byte-identical to this command's previous run "
+                f"({lines} lines, {len(text) // 1000}KB) — nothing changed."), state
+    seen = {**seen, cmd_key: out_key}
+    if len(seen) > DEDUP_KEEP:
+        seen = dict(list(seen.items())[-DEDUP_KEEP:])
+    return None, {**state, "bash_out": seen}
+
+
+def cap_lines(text: str, max_lines: int):
+    """(capped, omitted_line_count): keep the first max_lines lines, count the rest."""
+    lines = text.rstrip("\n").split("\n")
+    if len(lines) <= max_lines:
+        return text, 0
+    omitted = len(lines) - max_lines
+    capped = ("\n".join(lines[:max_lines])
+              + f"\n… [token-saver] +{omitted} more lines omitted — narrow the query for the rest.")
+    return capped, omitted
 
 
 # ---------------------------------------------------------------- output truncation

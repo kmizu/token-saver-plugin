@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""PostToolUse: (1) truncate long Bash output before it reaches the context (2) record Read history.
+"""PostToolUse: rewrite tool output before it reaches the context, record Read/Edit history.
 
-Swapping the output via updatedToolOutput keeps the trimmed tokens entirely out
-of the context. The full text is saved under logs/ and the notice line shows the
-path (grep it there when needed).
+Bash: ANSI strip + repeated-line collapse (lossless), byte-identical repeat dedup,
+then head+tail truncation of anything still long (full text stashed under logs/).
+Grep/Glob: cap flooding result lists at a fixed number of lines.
+Every character removed is added to the session's savings counter.
 """
 import hashlib
 import os
 import sys
 
 
-def bash_output_text(data):
+def output_text(data):
     """Absorb the shape variance of tool_output (str / {content: str}) and extract the body."""
     out = data.get("tool_output")
     if out is None:
@@ -43,23 +44,48 @@ def main() -> None:
             tslib.save_state(sp, tslib.record_read(state, path, mtime=mtime, full=full))
         return
 
+    if tool == "Edit":
+        path = resolve(tool_input.get("file_path", ""), data.get("cwd") or ".")
+        exists, _, mtime, _ = tslib.default_stat(path)
+        if exists:
+            sp = tslib.state_path(session)
+            tslib.save_state(sp, tslib.record_edit(tslib.load_state(sp), path, mtime))
+        return
+
+    if tool not in ("Bash", "Grep", "Glob"):
+        return
+    text, rebuild = output_text(data)
+    if text is None:
+        return
+    sp = tslib.state_path(session)
+    state = tslib.load_state(sp)
+
     if tool == "Bash":
-        text, rebuild = bash_output_text(data)
-        if text is None or len(text) <= tslib.TRUNC_TRIGGER:
-            return
-        digest = hashlib.sha1(text[:4096].encode("utf-8", "replace")).hexdigest()[:10]
-        log_path = os.path.join(LOG_DIR, f"{session[:8] or 'sess'}-{digest}.log")
-        os.makedirs(LOG_DIR, exist_ok=True)
-        with open(log_path, "w", encoding="utf-8", errors="replace") as f:
-            f.write(text)
-        new_text, truncated = tslib.truncate_output(text, log_path)
-        if truncated:
-            emit({
-                "hookSpecificOutput": {
-                    "hookEventName": "PostToolUse",
-                    "updatedToolOutput": rebuild(new_text),
-                }
-            })
+        final, _ = tslib.clean_output(text)
+        replacement, state = tslib.dedup_output(tool_input.get("command", ""), final, state)
+        if replacement is not None:
+            final = replacement
+        elif len(final) > tslib.TRUNC_TRIGGER:
+            digest = hashlib.sha1(text[:4096].encode("utf-8", "replace")).hexdigest()[:10]
+            log_path = os.path.join(LOG_DIR, f"{session[:8] or 'sess'}-{digest}.log")
+            os.makedirs(LOG_DIR, exist_ok=True)
+            with open(log_path, "w", encoding="utf-8", errors="replace") as f:
+                f.write(text)
+            final, _ = tslib.truncate_output(final, log_path)
+    else:
+        cap = tslib.CAP_GREP_LINES if tool == "Grep" else tslib.CAP_GLOB_LINES
+        final, _ = tslib.cap_lines(text, cap)
+
+    if final == text:
+        tslib.save_state(sp, state)  # keep the dedup hash record even when unmodified
+        return
+    tslib.save_state(sp, tslib.add_saved(state, len(text) - len(final)))
+    emit({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "updatedToolOutput": rebuild(final),
+        }
+    })
 
 
 if __name__ == "__main__":

@@ -27,6 +27,8 @@ from tslib import runtime_base_dir
 # symbol = [KIND, NAME, LINE, PARENT, SIG]
 KIND, NAME, LINE, PARENT, SIG = 0, 1, 2, 3, 4
 
+MAP_VERSION = 2  # v2: generic languages store call edges too (v1 caches are discarded)
+
 MAX_FILE_SIZE = 1_000_000   # bytes: anything larger is treated as generated and not indexed
 MAX_FILES = 5_000           # runaway protection for huge monorepos
 
@@ -97,6 +99,17 @@ _COMPILED = {
     for lang, pats in GENERIC_PATTERNS.items()
 }
 
+# name-before-paren scan for generic call extraction
+CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+COMMENT_LINE_RE = re.compile(r"^\s*(//|#|\*|/\*|--|;)")
+# Syntax keywords across the supported languages that would otherwise look like calls.
+GENERIC_CALL_STOPWORDS = frozenset(
+    "if for while switch catch return new function func fn def class do else elif match "
+    "when case try raise throw assert yield await async defer select loop impl where let "
+    "var const type struct enum trait interface print println panic sizeof typeof super "
+    "require import include use".split()
+)
+
 
 # ---------------------------------------------------------------- extraction
 
@@ -105,7 +118,7 @@ def extract_python(source: str):
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
-        return extract_generic(source, "python"), []
+        return extract_generic(source, "python")
 
     symbols: list = []
     calls: list = []
@@ -141,15 +154,28 @@ def extract_python(source: str):
 
 
 def extract_generic(source: str, lang: str):
-    """Extract symbols only, via per-line regexes (no edges)."""
-    symbols = []
+    """Symbols via per-line regexes; calls via a name-before-paren scan.
+
+    Calls are stored raw (minus syntax keywords and the line's own definition);
+    project filtering happens at query time in project_edges, same as Python.
+    """
+    symbols: list = []
+    calls: list = []
     for lineno, line in enumerate(source.splitlines(), 1):
+        if COMMENT_LINE_RE.match(line):
+            continue
+        defined = None
         for kind, rx in _COMPILED.get(lang, ()):
             m = rx.match(line)
             if m:
                 symbols.append([kind, m.group(1), lineno, None, ""])
+                defined = m.group(1)
                 break
-    return symbols
+        for m in CALL_RE.finditer(line):
+            name = m.group(1)
+            if name != defined and name not in GENERIC_CALL_STOPWORDS:
+                calls.append([name, lineno])
+    return symbols, calls
 
 
 # ---------------------------------------------------------------- build
@@ -202,10 +228,10 @@ def build_map(root: str, old: dict | None = None, read_fn=None) -> dict:
         if lang == "python":
             symbols, calls = extract_python(source)
         else:
-            symbols, calls = extract_generic(source, lang), []
+            symbols, calls = extract_generic(source, lang)
         files[rel] = {"mtime": st.st_mtime, "symbols": symbols, "calls": calls}
 
-    return {"version": 1, "root": root, "files": files, "truncated": truncated}
+    return {"version": MAP_VERSION, "root": root, "files": files, "truncated": truncated}
 
 
 # ---------------------------------------------------------------- query
@@ -272,7 +298,7 @@ def load_map(path: str) -> dict | None:
     try:
         with open(path, encoding="utf-8") as f:
             cmap = json.load(f)
-        if cmap.get("version") == 1 and isinstance(cmap.get("files"), dict):
+        if cmap.get("version") == MAP_VERSION and isinstance(cmap.get("files"), dict):
             return cmap
     except (OSError, ValueError):
         pass

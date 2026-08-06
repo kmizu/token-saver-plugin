@@ -4,6 +4,8 @@
 usage: guardctl.py on|off|status
 off uses a flag file (shared by all sessions). The hooks check it on every run.
 """
+import glob
+import json
 import os
 import sys
 
@@ -27,6 +29,15 @@ def main(argv) -> int:
     elif cmd == "status":
         enabled = not os.path.exists(DISABLED_FLAG)
         print(f"guards: {'ENABLED' if enabled else 'DISABLED'}")
+        saved = 0
+        for p in glob.glob(os.path.join(BASE_DIR, "state-*.json")):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    saved += json.load(f).get("saved_chars", 0)
+            except (OSError, ValueError):
+                pass
+        if saved:
+            print(f"hook savings: ~{saved // 4} tokens of tool output trimmed ({saved // 1000}KB)")
         if os.path.isdir(LOG_DIR):
             logs = sorted(os.listdir(LOG_DIR))
             total = sum(os.path.getsize(os.path.join(LOG_DIR, x)) for x in logs)

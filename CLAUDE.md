@@ -56,7 +56,12 @@ Hooks are registered in `hooks/hooks.json`. Skills live in `skills/*/SKILL.md`, 
 - **codemap stores calls raw**; project-internal filtering (noise removal) happens at query
   time in `project_edges()`. Filtering at save time would go stale against definition changes
   in other files under mtime-incremental updates. The cache lives under the runtime dir
-  (never pollute the repository).
+  (never pollute the repository). Bump `MAP_VERSION` whenever the stored shape or extraction
+  output changes — stale caches are reused via mtime and would silently keep the old shape.
+- **Output rewriting must be lossless or pointer-preserving**: dedup fires only on
+  byte-identical (command, output) repeats; repeated-line collapse only when the marker is
+  shorter than what it replaces; truncation must keep the full-log path. A rewrite that loses
+  unrecoverable information is a performance bug, not a saving.
 
 ## Testing
 
