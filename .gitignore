@@ -1,5 +1,3 @@
-__pycache__/
-*.pyc
-.coverage
-.pytest_cache/
+rust/target/
+plugins/token-saver/bin/token-saver-bin
 .claude/settings.local.json

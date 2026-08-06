@@ -20,7 +20,7 @@ mtime on every query — `build` is never required first.
 Run and show the output verbatim (do not re-explain it):
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/codemap.py" $ARGUMENTS
+"${CLAUDE_PLUGIN_ROOT}/bin/token-saver" codemap $ARGUMENTS
 ```
 
 If the output is pointers (`file:line`), Read only a small slice around a
@@ -32,15 +32,15 @@ For the rest of the session, before reading any file, ask whether a query answer
 
 | Question | Query |
 |---|---|
-| What's in this repo? (start here) | `codemap.py overview` |
-| Where is `X` defined? | `codemap.py find X` |
-| What's in this file? | `codemap.py outline <path>` |
-| What does `X` do? (signature + docstring) | `codemap.py doc X` |
-| I'm about to change `X` (full body) | `codemap.py show X` |
-| Who calls `X`? (impact analysis) | `codemap.py callers X` |
-| How big is this repo's surface? | `codemap.py stats` |
+| What's in this repo? (start here) | `codemap overview` |
+| Where is `X` defined? | `codemap find X` |
+| What's in this file? | `codemap outline <path>` |
+| What does `X` do? (signature + docstring) | `codemap doc X` |
+| I'm about to change `X` (full body) | `codemap show X` |
+| Who calls `X`? (impact analysis) | `codemap callers X` |
+| How big is this repo's surface? | `codemap stats` |
 
-Then `codemap.py stats` once and report one line: files/symbols/edges indexed.
+Then `codemap stats` once and report one line: files/symbols/edges indexed.
 
 Notes: call edges cover all indexed languages (Python precisely via ast, others via a
 lightweight scan). The index lives outside the repo (runtime dir) and never touches the

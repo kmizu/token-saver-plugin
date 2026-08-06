@@ -15,7 +15,7 @@ Arguments given: `$ARGUMENTS`
 Run and report the output in one line:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/guardctl.py" $ARGUMENTS
+"${CLAUDE_PLUGIN_ROOT}/bin/token-saver" guardctl $ARGUMENTS
 ```
 
 `off` disables all guards/truncation (all sessions) — for when the user needs raw

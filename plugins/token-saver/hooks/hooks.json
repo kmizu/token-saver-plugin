@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.py\"",
-            "timeout": 10
+            "command": "test -x \"${CLAUDE_PLUGIN_ROOT}/bin/token-saver\" && \"${CLAUDE_PLUGIN_ROOT}/bin/token-saver\" guard || true",
+            "timeout": 20
           }
         ]
       }
@@ -18,8 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/post_tool.py\"",
-            "timeout": 10
+            "command": "test -x \"${CLAUDE_PLUGIN_ROOT}/bin/token-saver\" && \"${CLAUDE_PLUGIN_ROOT}/bin/token-saver\" post-tool || true",
+            "timeout": 20
           }
         ]
       }
@@ -29,8 +29,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/context_probe.py\"",
-            "timeout": 10
+            "command": "test -x \"${CLAUDE_PLUGIN_ROOT}/bin/token-saver\" && \"${CLAUDE_PLUGIN_ROOT}/bin/token-saver\" context-probe || true",
+            "timeout": 20
           }
         ]
       }
@@ -40,8 +40,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/session_start.py\"",
-            "timeout": 10
+            "command": "test -x \"${CLAUDE_PLUGIN_ROOT}/bin/token-saver\" && \"${CLAUDE_PLUGIN_ROOT}/bin/token-saver\" session-start || true",
+            "timeout": 60
           }
         ]
       }

@@ -10,7 +10,7 @@ allowed-tools: Bash
 1. Run the analyzer against the current session:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/audit.py"
+"${CLAUDE_PLUGIN_ROOT}/bin/token-saver" audit
 ```
 
 2. Show the script's report verbatim in a code block. Do not re-format or expand it.

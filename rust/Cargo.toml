@@ -1,0 +1,25 @@
+[package]
+name = "token-saver"
+version = "0.7.0"
+edition = "2021"
+rust-version = "1.74"
+description = "Deterministic token-saving hook harness for Claude Code"
+license = "MIT"
+
+# No dependencies, on purpose: hooks run on every tool call, so startup cost is
+# the budget that matters. std only — same rule the Python implementation had.
+
+[[bin]]
+name = "token-saver"
+path = "src/main.rs"
+
+[lib]
+name = "token_saver"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
