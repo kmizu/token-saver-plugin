@@ -23,12 +23,13 @@ claude plugin validate .                        # マーケットプレイス検
 
 制御は 2 層に分かれている：
 
-1. **純ロジック層** — `plugins/token-saver/scripts/tslib.py` / `auditlib.py`。
-   すべて副作用のない関数で、判定は `((action, reason), new_state)` を返す。
+1. **純ロジック層** — `plugins/token-saver/scripts/tslib.py` / `auditlib.py` /
+   `codemaplib.py`（コードマップ＝軽量コードグラフ。シンボル抽出・mtime 差分更新・照会）。
+   すべて副作用のない関数で、ガード判定は `((action, reason), new_state)` を返す。
    **ルールの追加・変更はここだけを触り、必ず `tests/` にテストを先に書く。**
 2. **エントリ層** — `guard.py`(PreToolUse) / `post_tool.py`(PostToolUse) /
    `context_probe.py`(UserPromptSubmit) / `session_start.py`(SessionStart) /
-   `guardctl.py`・`audit.py`(スキルから起動される CLI)。
+   `guardctl.py`・`audit.py`・`codemap.py`(スキル/Bash から起動される CLI)。
    stdin の JSON を読み、tslib を呼び、フック用 JSON を stdout に出すだけの薄い皮。
 
 登録は `hooks/hooks.json`。スキルは `skills/*/SKILL.md`、エージェントは `agents/*.md`。
@@ -46,6 +47,9 @@ claude plugin validate .                        # マーケットプレイス検
 - **スキルは `disable-model-invocation: true`**: 常駐トークンをゼロにするため。外すな。
 - SessionStart の `source=clear/compact` で state をリセットする。compaction 後は文脈が
   消えるので、再読ガードを維持すると正当な Read を弾いてしまう。
+- **codemap の calls は生のまま保存**し、プロジェクト内フィルタ（ノイズ除去）は照会時に
+  `project_edges()` で行う。保存時にフィルタすると mtime 増分更新の際に他ファイルの定義
+  変化と食い違う。キャッシュは runtime dir 配下（リポジトリを絶対に汚さない）。
 
 ## Testing
 

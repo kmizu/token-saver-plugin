@@ -349,3 +349,21 @@ def test_truncate_cuts_on_line_boundaries():
     assert truncated
     for chunk in new.split("\n"):
         assert len(chunk) <= 120  # 行の途中で切って断片を作らない
+
+
+# ---------------------------------------------------------------- codemap 連携
+
+def test_read_soft_deny_mentions_codemap_when_available():
+    stat = FakeStat({"/p/big.py": (True, 50_000, 1.0, 900)})
+    (action, reason), _ = tslib.check_read(
+        {"file_path": "/p/big.py"}, fresh_state(), stat_fn=stat, codemap_cmd="CMAP")
+    assert action == "deny"
+    assert "CMAP outline /p/big.py" in reason
+
+
+def test_read_soft_deny_without_codemap_keeps_generic_hint():
+    stat = FakeStat({"/p/big.py": (True, 50_000, 1.0, 900)})
+    (action, reason), _ = tslib.check_read(
+        {"file_path": "/p/big.py"}, fresh_state(), stat_fn=stat)
+    assert action == "deny"
+    assert "Grep" in reason

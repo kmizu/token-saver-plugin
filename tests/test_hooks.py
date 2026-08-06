@@ -197,3 +197,22 @@ def test_audit_cli(env, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "token-saver audit" in out
     assert audit.main(["audit.py", str(tmp_path / "nope.jsonl")]) == 1
+
+
+# ---------------------------------------------------------------- codemap 連携
+
+def test_guard_read_deny_points_to_codemap_cli(env, monkeypatch, capsys, tmp_path):
+    big = tmp_path / "big.py"
+    big.write_text("\n".join(f"x{i} = {i}" for i in range(700)))
+    out = run_hook("guard", {
+        "session_id": "s20", "cwd": str(tmp_path),
+        "tool_name": "Read", "tool_input": {"file_path": str(big)},
+    }, monkeypatch, capsys)
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "codemap.py outline" in reason
+
+
+def test_session_start_creed_mentions_codemap(env, monkeypatch, capsys):
+    out = run_hook("session_start", {"session_id": "s21", "source": "startup"},
+                   monkeypatch, capsys)
+    assert "codemap.py" in out["hookSpecificOutput"]["additionalContext"]

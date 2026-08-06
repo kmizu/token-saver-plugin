@@ -1,0 +1,276 @@
+"""codemaplib（コードマップ＝軽量コードグラフ）のテスト。
+
+参考記事の設計を踏襲：シンボル＝ノード、プロジェクト内呼び出し＝エッジ。
+ノイズ除去（builtin・外部ライブラリ呼び出しの除外）が精度の要。
+build は mtime 差分の増分更新。query は全文 Read の代替になる file:line ポインタを返す。
+"""
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "token-saver" / "scripts"))
+
+import codemaplib as cm
+
+
+PY_SRC = """\
+import os
+
+def helper(a, b=1):
+    return a + b
+
+class Greeter:
+    def greet(self, name):
+        print(helper(1, 2))
+        return os.path.join("hi", name)
+
+async def fetch_all():
+    return helper(3)
+"""
+
+TS_SRC = """\
+export function loadUser(id: string) {}
+const saveUser = async (u: User) => {
+  return api.post(u)
+}
+export class UserStore {}
+interface User {}
+"""
+
+RS_SRC = """\
+pub fn parse_all(input: &str) -> Vec<Node> {}
+struct Node {}
+pub trait Visitor {}
+impl Node {
+    fn walk(&self) {}
+}
+"""
+
+GO_SRC = """\
+package main
+
+func Load(id string) error { return nil }
+
+func (s *Store) Save() {}
+
+type Store struct{}
+"""
+
+
+# ---------------------------------------------------------------- Python 抽出
+
+def test_extract_python_symbols():
+    syms, _ = cm.extract_python(PY_SRC)
+    by_name = {s[cm.NAME]: s for s in syms}
+    assert by_name["helper"][cm.KIND] == "def"
+    assert by_name["helper"][cm.LINE] == 3
+    assert by_name["helper"][cm.SIG] == "(a, b)"
+    assert by_name["Greeter"][cm.KIND] == "class"
+    assert by_name["greet"][cm.KIND] == "method"
+    assert by_name["greet"][cm.PARENT] == "Greeter"
+    assert by_name["fetch_all"][cm.KIND] == "def"
+
+
+def test_extract_python_calls_with_builtin_noise_removed():
+    _, calls = cm.extract_python(PY_SRC)
+    names = [c[0] for c in calls]
+    assert names.count("helper") == 2
+    assert "print" not in names          # builtin は保存時点で除去
+    assert "join" in names               # 外部呼び出しは query 時にフィルタ
+
+
+def test_extract_python_syntax_error_falls_back_to_regex():
+    syms, calls = cm.extract_python("def broken(:\n    pass\n\ndef ok(x):\n    pass\n")
+    assert any(s[cm.NAME] == "ok" for s in syms)
+    assert calls == []
+
+
+# ---------------------------------------------------------------- 他言語（正規表現）
+
+def test_extract_generic_ts():
+    kinds = {s[cm.NAME]: s[cm.KIND] for s in cm.extract_generic(TS_SRC, "ts")}
+    assert kinds["loadUser"] == "function"
+    assert kinds["saveUser"] == "function"   # arrow const
+    assert kinds["UserStore"] == "class"
+    assert kinds["User"] == "interface"
+
+
+def test_extract_generic_rust():
+    syms = cm.extract_generic(RS_SRC, "rust")
+    pairs = {(s[cm.KIND], s[cm.NAME]) for s in syms}
+    assert ("fn", "parse_all") in pairs
+    assert ("struct", "Node") in pairs
+    assert ("trait", "Visitor") in pairs
+    assert ("fn", "walk") in pairs
+
+
+def test_extract_generic_go():
+    syms = cm.extract_generic(GO_SRC, "go")
+    pairs = {(s[cm.KIND], s[cm.NAME]) for s in syms}
+    assert ("func", "Load") in pairs
+    assert ("func", "Save") in pairs         # レシーバ付きメソッド
+    assert ("type", "Store") in pairs
+
+
+# ---------------------------------------------------------------- build_map
+
+def make_project(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text(PY_SRC)
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "lib.js").write_text("function x() {}")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "hook.py").write_text("def h(): pass")
+    (tmp_path / "util.ts").write_text(TS_SRC)
+    (tmp_path / "notes.txt").write_text("not code")
+    return tmp_path
+
+
+def test_build_map_walks_and_excludes(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    assert set(m["files"]) == {"src/app.py", "util.ts"}
+
+
+def test_build_map_skips_huge_file(tmp_path):
+    (tmp_path / "big.py").write_text("x = 1\n" * 200_000)  # > MAX_FILE_SIZE
+    m = cm.build_map(str(tmp_path))
+    assert "big.py" not in m["files"]
+
+
+def test_build_map_incremental_reuses_unchanged(tmp_path):
+    make_project(tmp_path)
+    m1 = cm.build_map(str(tmp_path))
+    reads = {"n": 0}
+
+    def counting_read(p):
+        reads["n"] += 1
+        return Path(p).read_text()
+
+    m2 = cm.build_map(str(tmp_path), old=m1, read_fn=counting_read)
+    assert reads["n"] == 0
+    assert m2["files"] == m1["files"]
+
+    app = tmp_path / "src" / "app.py"
+    app.write_text(PY_SRC + "\ndef extra():\n    pass\n")
+    st = app.stat()
+    os.utime(app, (st.st_atime + 10, st.st_mtime + 10))
+    m3 = cm.build_map(str(tmp_path), old=m2, read_fn=counting_read)
+    assert reads["n"] == 1
+    assert any(s[cm.NAME] == "extra" for s in m3["files"]["src/app.py"]["symbols"])
+
+
+def test_build_map_drops_deleted(tmp_path):
+    make_project(tmp_path)
+    m1 = cm.build_map(str(tmp_path))
+    (tmp_path / "util.ts").unlink()
+    m2 = cm.build_map(str(tmp_path), old=m1)
+    assert "util.ts" not in m2["files"]
+
+
+# ---------------------------------------------------------------- エッジ（ノイズ除去）
+
+def test_project_edges_keep_only_defined_names(tmp_path):
+    (tmp_path / "a.py").write_text("def helper():\n    return 1\n")
+    (tmp_path / "b.py").write_text(
+        "import requests\nfrom a import helper\n\ndef run():\n"
+        "    helper()\n    requests.get('x')\n"
+    )
+    m = cm.build_map(str(tmp_path))
+    edges = cm.project_edges(m)
+    callees = {e[2] for e in edges}
+    assert "helper" in callees
+    assert "get" not in callees      # 外部ライブラリ呼び出しは除去（記事のノイズ除去）
+
+
+# ---------------------------------------------------------------- query / render
+
+def test_render_outline(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    out = cm.render_outline(m, "src/app.py")
+    assert "3" in out and "helper(a, b)" in out
+    assert "class Greeter" in out
+    assert "greet" in out
+
+
+def test_render_outline_unknown_file(tmp_path):
+    m = cm.build_map(str(tmp_path))
+    assert "not indexed" in cm.render_outline(m, "nope.py")
+
+
+def test_find_symbol_exact_then_substring(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    rows = cm.find_symbol(m, "helper")
+    assert rows == [("src/app.py", 3, "def", "helper")]
+    rows = cm.find_symbol(m, "load")          # 部分一致
+    assert ("util.ts", 1, "function", "loadUser") in rows
+
+
+def test_find_callers(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    rows = cm.find_callers(m, "helper")
+    assert ("src/app.py", 8) in rows
+    assert ("src/app.py", 12) in rows
+    assert cm.find_callers(m, "no_such_fn") == []
+
+
+def test_map_stats(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    s = cm.map_stats(m)
+    assert s["files"] == 2
+    assert s["symbols"] >= 6
+    assert s["edges"] >= 2
+
+
+# ---------------------------------------------------------------- cache
+
+def test_cache_path_stable_and_distinct():
+    p1 = cm.cache_path("/a/b", base_dir="/x")
+    p2 = cm.cache_path("/a/c", base_dir="/x")
+    assert p1 != p2
+    assert p1.startswith("/x/codemap/")
+    assert p1 == cm.cache_path("/a/b", base_dir="/x")
+
+
+# ---------------------------------------------------------------- CLI（薄い皮）
+
+def run_cli(argv, monkeypatch, capsys):
+    import codemap
+    monkeypatch.setattr(sys, "argv", ["codemap.py"] + argv)
+    codemap.main()
+    return capsys.readouterr().out
+
+
+def test_cli_find_end_to_end(tmp_path, monkeypatch, capsys):
+    make_project(tmp_path)
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    out = run_cli(["find", "helper", "--root", str(tmp_path)], monkeypatch, capsys)
+    assert "src/app.py:3" in out
+
+
+def test_cli_outline_and_stats_use_cache(tmp_path, monkeypatch, capsys):
+    make_project(tmp_path)
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    out = run_cli(["outline", "src/app.py", "--root", str(tmp_path)], monkeypatch, capsys)
+    assert "class Greeter" in out
+    out = run_cli(["stats", "--root", str(tmp_path)], monkeypatch, capsys)
+    assert "files" in out
+    cache_files = list((rt / "claude-token-saver" / "codemap").glob("*.json"))
+    assert len(cache_files) == 1
+
+
+def test_cli_callers(tmp_path, monkeypatch, capsys):
+    make_project(tmp_path)
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    out = run_cli(["callers", "helper", "--root", str(tmp_path)], monkeypatch, capsys)
+    assert "src/app.py:8" in out

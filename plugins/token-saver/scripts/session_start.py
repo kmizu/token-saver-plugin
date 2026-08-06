@@ -4,10 +4,15 @@
 フックは「強制」を担い、この注入は「協力」を引き出す。両輪で効く。
 clear/compact 後は文脈が消えているので、再読ガード等の記憶もリセットする。
 """
+import os
 import sys
 
-CREED = """[token-saver] Frugal-context rules (hooks enforce these; deny reasons show the fix):
-- Locate before reading: Grep/Glob first, then Read slices (offset/limit) of big files.
+_CODEMAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codemap.py")
+
+CREED = f"""[token-saver] Frugal-context rules (hooks enforce these; deny reasons show the fix):
+- Structure questions (where is X defined / who calls X / file outline): run
+  `python3 {_CODEMAP} find|callers|outline <arg>` — file:line pointers instead of reading files.
+- Locate before reading: Grep/Glob or codemap first, then Read slices (offset/limit) of big files.
 - Never re-read unchanged files. Never cat lockfiles/minified/vendored code.
 - Long commands: append `2>&1 | tail -40`. Oversized outputs are auto-truncated; full log path is shown in the result.
 - Broad exploration / big-file digestion -> delegate to token-saver:scout / token-saver:digest subagents; keep raw dumps out of this context.

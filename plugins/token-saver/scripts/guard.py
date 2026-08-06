@@ -4,7 +4,11 @@
 allow はトークンコスト 0。deny の reason だけが文脈に入る（短く、代替案つき）。
 ソフトガードは deny-once なので、モデルは同じ呼び出しを繰り返すだけで通せる。
 """
+import os
 import sys
+
+# 巨大ファイル Read の deny 理由に載せる「次の一手」。自分の隣の codemap.py を指す。
+CODEMAP_CMD = f"python3 {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'codemap.py')}"
 
 
 def main() -> None:
@@ -28,7 +32,8 @@ def main() -> None:
         (action, reason), state = tslib.check_bash(
             tool_input.get("command", ""), state, stat_fn=stat_fn)
     elif tool == "Read":
-        (action, reason), state = tslib.check_read(tool_input, state, stat_fn=stat_fn)
+        (action, reason), state = tslib.check_read(
+            tool_input, state, stat_fn=stat_fn, codemap_cmd=CODEMAP_CMD)
     elif tool == "Grep":
         (action, reason), state = tslib.check_grep(tool_input, state)
     elif tool == "Write":

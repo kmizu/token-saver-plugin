@@ -197,7 +197,8 @@ def check_bash(command: str, state: dict, stat_fn=default_stat):
 
 # ---------------------------------------------------------------- Read
 
-def check_read(tool_input: dict, state: dict, stat_fn=default_stat):
+def check_read(tool_input: dict, state: dict, stat_fn=default_stat,
+               codemap_cmd: str | None = None):
     if not state.get("enabled", True):
         return _allow(state)
     path = tool_input.get("file_path", "")
@@ -224,10 +225,11 @@ def check_read(tool_input: dict, state: dict, stat_fn=default_stat):
         )
 
     if exists and lines > SOFT_READ_LINES:
-        return _soft_deny(
-            state, f"read:{path}",
-            f"{lines} lines; Grep to locate, then Read with offset/limit.",
-        )
+        if codemap_cmd:
+            hint = f"{lines} lines; outline first: `{codemap_cmd} outline {path}`, then Read slices."
+        else:
+            hint = f"{lines} lines; Grep to locate, then Read with offset/limit."
+        return _soft_deny(state, f"read:{path}", hint)
 
     return _allow(state)
 

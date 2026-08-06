@@ -1,0 +1,288 @@
+"""コードマップ（軽量コードグラフ）の純ロジック。
+
+参考: zenn.dev/nocodesolutions/articles/19f0d415af42be
+「ファイル全文を読む」代わりに「構造への照会」で探索させるとトークンが約 1/10 になる。
+そのために:
+- ノード = シンボル（class / def / method / struct …）を file:line 付きで索引化
+- エッジ = 呼び出し。ただし記事の実験どおり **ノイズ除去が精度の要** なので、
+  builtin は抽出時に、プロジェクト外呼び出しは照会時（project_edges）に除外する。
+- 索引は mtime 差分で増分更新。キャッシュは runtime dir に置き、リポジトリを汚さない。
+
+Python は ast で正確に、他言語は行単位の正規表現で軽量に抽出する（stdlib のみ）。
+"""
+from __future__ import annotations
+
+import ast
+import builtins
+import hashlib
+import json
+import os
+import re
+
+from tslib import runtime_base_dir
+
+# symbol = [KIND, NAME, LINE, PARENT, SIG]
+KIND, NAME, LINE, PARENT, SIG = 0, 1, 2, 3, 4
+
+MAX_FILE_SIZE = 1_000_000   # bytes: これ超は生成物とみなし索引しない
+MAX_FILES = 5_000           # 巨大 monorepo での暴走防止
+
+PY_BUILTINS = frozenset(dir(builtins))
+
+EXCLUDED_DIRS = frozenset({
+    "node_modules", "vendor", "venv", "dist", "build", "target",
+    "__pycache__", "coverage", "out",
+})
+
+LANG_BY_EXT = {
+    ".py": "python",
+    ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js",
+    ".ts": "ts", ".tsx": "ts",
+    ".rs": "rust",
+    ".go": "go",
+    ".java": "java",
+    ".scala": "scala", ".sc": "scala",
+    ".kt": "kotlin",
+    ".rb": "ruby",
+}
+
+_JS_PATTERNS = [
+    ("function", r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*(\w+)"),
+    ("function", r"^\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=.*=>"),
+    ("class", r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+(\w+)"),
+]
+GENERIC_PATTERNS = {
+    "python": [
+        ("def", r"^\s*(?:async\s+)?def\s+(\w+)"),
+        ("class", r"^\s*class\s+(\w+)"),
+    ],
+    "js": _JS_PATTERNS,
+    "ts": _JS_PATTERNS + [
+        ("interface", r"^\s*(?:export\s+)?interface\s+(\w+)"),
+        ("type", r"^\s*(?:export\s+)?type\s+(\w+)\s*="),
+    ],
+    "rust": [
+        ("fn", r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)"),
+        ("struct", r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+(\w+)"),
+        ("enum", r"^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+(\w+)"),
+        ("trait", r"^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+(\w+)"),
+        ("impl", r"^\s*impl(?:<[^>]*>)?\s+(\w+)"),
+    ],
+    "go": [
+        ("func", r"^\s*func\s+(?:\([^)]*\)\s*)?(\w+)\s*\("),
+        ("type", r"^\s*type\s+(\w+)\s+"),
+    ],
+    "java": [
+        ("class", r"^\s*(?:public\s+|private\s+|protected\s+|static\s+|final\s+|abstract\s+)*"
+                  r"(?:class|interface|enum|record)\s+(\w+)"),
+    ],
+    "scala": [
+        ("def", r"^\s*(?:override\s+|private\S*\s+|protected\S*\s+|final\s+)*def\s+(\w+)"),
+        ("class", r"^\s*(?:sealed\s+|abstract\s+|final\s+|case\s+)*(?:class|object|trait)\s+(\w+)"),
+    ],
+    "kotlin": [
+        ("fun", r"^\s*(?:override\s+|private\s+|protected\s+|suspend\s+|inline\s+)*fun\s+(?:<[^>]*>\s*)?(\w+)"),
+        ("class", r"^\s*(?:data\s+|sealed\s+|abstract\s+|open\s+)*(?:class|object|interface)\s+(\w+)"),
+    ],
+    "ruby": [
+        ("def", r"^\s*def\s+(?:self\.)?(\w+)"),
+        ("class", r"^\s*(?:class|module)\s+(\w+)"),
+    ],
+}
+_COMPILED = {
+    lang: [(kind, re.compile(rx)) for kind, rx in pats]
+    for lang, pats in GENERIC_PATTERNS.items()
+}
+
+
+# ---------------------------------------------------------------- 抽出
+
+def extract_python(source: str):
+    """ast でシンボルと呼び出しを抽出。壊れたソースは正規表現にフォールバック。"""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return extract_generic(source, "python"), []
+
+    symbols: list = []
+    calls: list = []
+
+    class Visitor(ast.NodeVisitor):
+        def __init__(self):
+            self.cls = None
+
+        def visit_ClassDef(self, node):
+            symbols.append(["class", node.name, node.lineno, self.cls, ""])
+            prev, self.cls = self.cls, node.name
+            self.generic_visit(node)
+            self.cls = prev
+
+        def _fn(self, node):
+            kind = "method" if self.cls else "def"
+            args = [a.arg for a in node.args.args if a.arg not in ("self", "cls")]
+            symbols.append([kind, node.name, node.lineno, self.cls, f"({', '.join(args)})"])
+            self.generic_visit(node)
+
+        visit_FunctionDef = _fn
+        visit_AsyncFunctionDef = _fn
+
+        def visit_Call(self, node):
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
+            if name and name not in PY_BUILTINS:
+                calls.append([name, node.lineno])
+            self.generic_visit(node)
+
+    Visitor().visit(tree)
+    return symbols, calls
+
+
+def extract_generic(source: str, lang: str):
+    """行単位の正規表現でシンボルのみ抽出（エッジなし）。"""
+    symbols = []
+    for lineno, line in enumerate(source.splitlines(), 1):
+        for kind, rx in _COMPILED.get(lang, ()):
+            m = rx.match(line)
+            if m:
+                symbols.append([kind, m.group(1), lineno, None, ""])
+                break
+    return symbols
+
+
+# ---------------------------------------------------------------- build
+
+def _read_text(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def _walk(root: str):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in EXCLUDED_DIRS and not d.startswith(".")
+        )
+        for fn in sorted(filenames):
+            if fn.endswith((".min.js", ".min.css")):
+                continue
+            if os.path.splitext(fn)[1] in LANG_BY_EXT:
+                yield os.path.relpath(os.path.join(dirpath, fn), root)
+
+
+def build_map(root: str, old: dict | None = None, read_fn=None) -> dict:
+    """索引を構築する。old を渡すと mtime が一致するファイルは再パースしない。"""
+    root = os.path.abspath(root)
+    read = read_fn or _read_text
+    old_files = (old or {}).get("files", {})
+    files: dict = {}
+    truncated = False
+
+    for rel in _walk(root):
+        if len(files) >= MAX_FILES:
+            truncated = True
+            break
+        path = os.path.join(root, rel)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if st.st_size > MAX_FILE_SIZE:
+            continue
+        prev = old_files.get(rel)
+        if prev and prev.get("mtime") == st.st_mtime:
+            files[rel] = prev
+            continue
+        try:
+            source = read(path)
+        except OSError:
+            continue
+        lang = LANG_BY_EXT[os.path.splitext(rel)[1]]
+        if lang == "python":
+            symbols, calls = extract_python(source)
+        else:
+            symbols, calls = extract_generic(source, lang), []
+        files[rel] = {"mtime": st.st_mtime, "symbols": symbols, "calls": calls}
+
+    return {"version": 1, "root": root, "files": files, "truncated": truncated}
+
+
+# ---------------------------------------------------------------- query
+
+def project_edges(cmap: dict):
+    """プロジェクト内で定義された名前への呼び出しだけをエッジとして返す（ノイズ除去）。"""
+    defined = {s[NAME] for f in cmap["files"].values() for s in f["symbols"]}
+    edges = []
+    for rel in sorted(cmap["files"]):
+        for name, line in cmap["files"][rel].get("calls", []):
+            if name in defined:
+                edges.append((rel, line, name))
+    return edges
+
+
+def render_outline(cmap: dict, rel: str) -> str:
+    f = cmap["files"].get(rel)
+    if not f:
+        return f"{rel}: not indexed (path must be repo-relative; see `stats` for scope)"
+    out = [f"{rel} — {len(f['symbols'])} symbols"]
+    for kind, name, line, parent, sig in f["symbols"]:
+        indent = "  " if parent else ""
+        out.append(f"{line:>5} {indent}{kind} {name}{sig}")
+    return "\n".join(out)
+
+
+def find_symbol(cmap: dict, query: str, limit: int = 50):
+    """完全一致を優先し、無ければ部分一致（大文字小文字無視）。"""
+    q = query.lower()
+    exact, sub = [], []
+    for rel in sorted(cmap["files"]):
+        for s in cmap["files"][rel]["symbols"]:
+            row = (rel, s[LINE], s[KIND], s[NAME])
+            if s[NAME] == query:
+                exact.append(row)
+            elif q in s[NAME].lower():
+                sub.append(row)
+    return (exact if exact else sub)[:limit]
+
+
+def find_callers(cmap: dict, name: str, limit: int = 50):
+    return [(rel, line) for rel, line, callee in project_edges(cmap) if callee == name][:limit]
+
+
+def map_stats(cmap: dict) -> dict:
+    files = cmap["files"]
+    return {
+        "files": len(files),
+        "symbols": sum(len(f["symbols"]) for f in files.values()),
+        "edges": len(project_edges(cmap)),
+        "truncated": cmap.get("truncated", False),
+    }
+
+
+# ---------------------------------------------------------------- cache
+
+def cache_path(root: str, base_dir: str | None = None) -> str:
+    base = base_dir or runtime_base_dir()
+    digest = hashlib.sha1(os.path.abspath(root).encode()).hexdigest()[:12]
+    return os.path.join(base, "codemap", f"{digest}.json")
+
+
+def load_map(path: str) -> dict | None:
+    try:
+        with open(path, encoding="utf-8") as f:
+            cmap = json.load(f)
+        if cmap.get("version") == 1 and isinstance(cmap.get("files"), dict):
+            return cmap
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def save_map(path: str, cmap: dict) -> bool:
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cmap, f)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
