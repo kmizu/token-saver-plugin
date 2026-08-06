@@ -139,6 +139,43 @@ def test_load_map_rejects_stale_version(tmp_path):
     assert cm.load_map(str(p)) is None
 
 
+# ---------------------------------------------------------------- symbol body (show)
+
+def test_symbol_body_python_exact_span(tmp_path):
+    make_project(tmp_path)
+    m = cm.build_map(str(tmp_path))
+    out = cm.symbol_body(m, str(tmp_path), "helper")
+    assert "src/app.py:3" in out
+    assert "def helper" in out
+    assert "return a + b" in out
+    assert "class Greeter" not in out           # the span ends before the next symbol
+
+
+def test_symbol_body_generic_spans_to_next_symbol(tmp_path):
+    (tmp_path / "u.ts").write_text(
+        "export function loadUser(id) {\n  return api.get(id)\n}\n"
+        "export function saveUser(u) {\n  return api.post(u)\n}\n")
+    m = cm.build_map(str(tmp_path))
+    out = cm.symbol_body(m, str(tmp_path), "loadUser")
+    assert "loadUser" in out
+    assert "api.get" in out
+    assert "saveUser" not in out
+
+
+def test_symbol_body_unknown_name(tmp_path):
+    m = cm.build_map(str(tmp_path))
+    assert "no symbol" in cm.symbol_body(m, str(tmp_path), "nope")
+
+
+def test_cli_show(tmp_path, monkeypatch, capsys):
+    make_project(tmp_path)
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    out = run_cli(["show", "helper", "--root", str(tmp_path)], monkeypatch, capsys)
+    assert "def helper" in out
+
+
 # ---------------------------------------------------------------- build_map
 
 def make_project(tmp_path):

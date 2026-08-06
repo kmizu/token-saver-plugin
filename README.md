@@ -30,8 +30,8 @@ Token leaks in agentic sessions come from a handful of predictable places:
 |---|---|---|
 | Huge tool results (cat of lockfiles, full-file reads, unbounded grep) | Block upfront, suggest a cheaper alternative | PreToolUse hook (`guard.py`) |
 | Long command output (build/test logs) | ANSI-strip + collapse repeated lines (lossless), then truncate **before** it reaches context; full text saved to a file | PostToolUse `updatedToolOutput` (`post_tool.py`) |
-| Re-running a command whose output didn't change (pytest, git diff …) | Byte-identical repeats become a one-line "nothing changed" | PostToolUse dedup |
-| Grep/Glob result floods | Cap the list, count the rest | PostToolUse |
+| Re-running a command whose output didn't change (pytest, git diff …) | Identical repeats become a one-line "nothing changed" (durations/addresses normalized; counts never are) | PostToolUse dedup |
+| Grep/Glob result floods | First matches keep their text; the rest collapse to file:line pointers (ranges) | PostToolUse |
 | Re-reading unchanged files | mtime tracking, deny-once | PreToolUse + PostToolUse |
 | Re-reading a file right after editing it | "Edit already applied; Read a slice if you must" nudge, deny-once | PreToolUse + PostToolUse |
 | Write re-emitting whole files (output tokens cost ~5x input) | Steer to Edit | PreToolUse hook |
@@ -55,9 +55,9 @@ Principles:
   cost is just the creed plus two agent descriptions.
 
 On a benchmarked bug-fix iteration against this repository (real command outputs, real file
-sizes), the v0.3.0 mechanisms roughly **halve context bytes again** over v0.2.0 — about 4.8x
-less than the same workflow with no plugin. Successful-output truncation is tighter than
-error-output truncation, so diagnostic detail is kept exactly where it matters.
+sizes), each release has roughly **halved context bytes again**: vanilla ≈ 43k tokens,
+v0.2 ≈ 21k, v0.3 ≈ 9.8k, v0.4 ≈ 4.8k (~9x vs no plugin). Successful-output truncation is
+tighter than error-output truncation, so diagnostic detail is kept exactly where it matters.
 
 ## Usage
 
@@ -68,6 +68,7 @@ error-output truncation, so diagnostic detail is kept exactly where it matters.
 | `/token-saver:token-diet off` / `on` / `status` | Disable / re-enable / inspect guards + the savings meter (tokens trimmed by hooks) |
 | `/token-saver:code-map find <name>` | Where is this symbol defined — file:line, without reading files |
 | `/token-saver:code-map outline <file>` | Symbol outline of a file (replaces a full-file read) |
+| `/token-saver:code-map show <symbol>` | Just that symbol's source body (replaces an 80-line slice read) |
 | `/token-saver:code-map callers <fn>` | Project-internal call sites = impact analysis (all indexed languages) |
 
 Day to day you do nothing: guards and truncation fire automatically. Truncated outputs show

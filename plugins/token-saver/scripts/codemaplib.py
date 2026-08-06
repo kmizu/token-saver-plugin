@@ -24,10 +24,10 @@ import re
 
 from tslib import runtime_base_dir
 
-# symbol = [KIND, NAME, LINE, PARENT, SIG]
-KIND, NAME, LINE, PARENT, SIG = 0, 1, 2, 3, 4
+# symbol = [KIND, NAME, LINE, PARENT, SIG, END]  (END: last line, None when unknown)
+KIND, NAME, LINE, PARENT, SIG, END = 0, 1, 2, 3, 4, 5
 
-MAP_VERSION = 2  # v2: generic languages store call edges too (v1 caches are discarded)
+MAP_VERSION = 3  # v3: symbols carry an end line for `show`; older caches are discarded
 
 MAX_FILE_SIZE = 1_000_000   # bytes: anything larger is treated as generated and not indexed
 MAX_FILES = 5_000           # runaway protection for huge monorepos
@@ -128,7 +128,8 @@ def extract_python(source: str):
             self.cls = None
 
         def visit_ClassDef(self, node):
-            symbols.append(["class", node.name, node.lineno, self.cls, ""])
+            symbols.append(["class", node.name, node.lineno, self.cls, "",
+                            getattr(node, "end_lineno", None)])
             prev, self.cls = self.cls, node.name
             self.generic_visit(node)
             self.cls = prev
@@ -136,7 +137,8 @@ def extract_python(source: str):
         def _fn(self, node):
             kind = "method" if self.cls else "def"
             args = [a.arg for a in node.args.args if a.arg not in ("self", "cls")]
-            symbols.append([kind, node.name, node.lineno, self.cls, f"({', '.join(args)})"])
+            symbols.append([kind, node.name, node.lineno, self.cls, f"({', '.join(args)})",
+                            getattr(node, "end_lineno", None)])
             self.generic_visit(node)
 
         visit_FunctionDef = _fn
@@ -168,7 +170,7 @@ def extract_generic(source: str, lang: str):
         for kind, rx in _COMPILED.get(lang, ()):
             m = rx.match(line)
             if m:
-                symbols.append([kind, m.group(1), lineno, None, ""])
+                symbols.append([kind, m.group(1), lineno, None, "", None])
                 defined = m.group(1)
                 break
         for m in CALL_RE.finditer(line):
@@ -252,7 +254,7 @@ def render_outline(cmap: dict, rel: str) -> str:
     if not f:
         return f"{rel}: not indexed (path must be repo-relative; see `stats` for scope)"
     out = [f"{rel} — {len(f['symbols'])} symbols"]
-    for kind, name, line, parent, sig in f["symbols"]:
+    for kind, name, line, parent, sig, *_ in f["symbols"]:
         indent = "  " if parent else ""
         out.append(f"{line:>5} {indent}{kind} {name}{sig}")
     return "\n".join(out)
@@ -274,6 +276,32 @@ def find_symbol(cmap: dict, query: str, limit: int = 50):
 
 def find_callers(cmap: dict, name: str, limit: int = 50):
     return [(rel, line) for rel, line, callee in project_edges(cmap) if callee == name][:limit]
+
+
+def symbol_body(cmap: dict, root: str, name: str) -> str:
+    """Just the named symbol's source with a file:line header — a Read replacement.
+
+    Python spans come from ast end_lineno; generic ones run to the next symbol.
+    """
+    hits = [(rel, s) for rel in sorted(cmap["files"])
+            for s in cmap["files"][rel]["symbols"] if s[NAME] == name]
+    if not hits:
+        return f"no symbol named '{name}' (try `find` for substring matches)"
+    rel, sym = hits[0]
+    start = sym[LINE]
+    end = sym[END] if len(sym) > END else None
+    if not end:
+        following = [s[LINE] for s in cmap["files"][rel]["symbols"] if s[LINE] > start]
+        end = min(following) - 1 if following else start + 40
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return f"{rel}:{start} (file unreadable — Read it instead)"
+    end = min(end, len(lines))
+    body = "\n".join(f"{n:>5} {lines[n - 1]}" for n in range(start, end + 1))
+    extra = f" (+{len(hits) - 1} more definitions: `find {name}`)" if len(hits) > 1 else ""
+    return f"{rel}:{start}-{end}{extra}\n{body}"
 
 
 def map_stats(cmap: dict) -> dict:

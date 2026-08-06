@@ -246,7 +246,8 @@ def check_read(tool_input: dict, state: dict, stat_fn=default_stat,
 
     if exists and lines > SOFT_READ_LINES:
         if codemap_cmd:
-            hint = f"{lines} lines; outline first: `{codemap_cmd} outline {path}`, then Read slices."
+            hint = (f"{lines} lines; outline first: `{codemap_cmd} outline {path}`,"
+                    f" then `show <symbol>` or Read slices.")
         else:
             hint = f"{lines} lines; Grep to locate, then Read with offset/limit."
         return _soft_deny(state, f"read:{path}", hint)
@@ -287,6 +288,12 @@ DEDUP_MIN_CHARS = 300   # dedup only pays off above this size
 DEDUP_KEEP = 50         # commands remembered per session for dedup
 CAP_GREP_LINES = 60
 CAP_GLOB_LINES = 40
+GREP_FULL_LINES = 12    # grep lines shown with match text; the rest become pointers
+
+# Numbers that change between otherwise-identical runs: durations, hex addresses,
+# clock times. Integers (counts!) are deliberately NOT normalized.
+VOLATILE_RE = re.compile(r"(\d+\.\d+\s?m?s\b|0x[0-9a-fA-F]{4,}|\d{2}:\d{2}:\d{2})")
+POINTER_RE = re.compile(r"([^\s:]+):(\d+)")
 
 
 def clean_output(text: str):
@@ -322,12 +329,13 @@ def dedup_output(command: str, text: str, state: dict):
     if len(text) < DEDUP_MIN_CHARS:
         return None, state
     cmd_key = hashlib.sha1(command.strip().encode("utf-8", "replace")).hexdigest()[:12]
-    out_key = hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12]
+    normalized = VOLATILE_RE.sub("~", text)
+    out_key = hashlib.sha1(normalized.encode("utf-8", "replace")).hexdigest()[:12]
     seen = state.get("bash_out", {})
     if seen.get(cmd_key) == out_key:
         lines = text.count("\n") + 1
-        return (f"[token-saver] output is byte-identical to this command's previous run "
-                f"({lines} lines, {len(text) // 1000}KB) — nothing changed."), state
+        return (f"[token-saver] identical to the previous run "
+                f"({lines} lines, {len(text) // 1000}KB, timings normalized)."), state
     seen = {**seen, cmd_key: out_key}
     if len(seen) > DEDUP_KEEP:
         seen = dict(list(seen.items())[-DEDUP_KEEP:])
@@ -345,6 +353,53 @@ def cap_lines(text: str, max_lines: int):
     return capped, omitted
 
 
+def _line_ranges(nums) -> str:
+    """[10,11,12,15] -> "10-12,15" (lossless compression of pointer lists)."""
+    out: list = []
+    start = prev = None
+    for n in [int(x) for x in nums]:
+        if start is None:
+            start = prev = n
+        elif n == prev + 1:
+            prev = n
+        else:
+            out.append(f"{start}-{prev}" if prev > start else f"{start}")
+            start = prev = n
+    if start is not None:
+        out.append(f"{start}-{prev}" if prev > start else f"{start}")
+    return ",".join(out)
+
+
+def cap_grep(text: str, full_lines: int = GREP_FULL_LINES):
+    """(capped, omitted): keep the first lines with match text; reduce the rest to
+    file:line pointers grouped per file (consecutive lines become ranges).
+    Locations are all preserved — only the redundant match text of the tail is dropped."""
+    lines = text.rstrip("\n").split("\n")
+    if len(lines) <= full_lines:
+        return text, 0
+    head, tail = lines[:full_lines], lines[full_lines:]
+    groups: dict = {}
+    for ln in tail:
+        m = POINTER_RE.match(ln)
+        if not m:
+            return cap_lines(text, CAP_GREP_LINES)   # unknown format: plain cap
+        groups.setdefault(m.group(1), []).append(m.group(2))
+    parts = [f"{path}:{_line_ranges(nums)}" for path, nums in groups.items()]
+    pointers = " ".join(parts)
+    if len(pointers) > 2_000:
+        kept, used = [], 0
+        for p in parts:
+            if used + len(p) > 2_000:
+                break
+            kept.append(p)
+            used += len(p) + 1
+        pointers = (" ".join(kept)
+                    + f" … (+{len(parts) - len(kept)} more files — narrow the pattern)")
+    capped = ("\n".join(head)
+              + f"\n… [token-saver] +{len(tail)} more matches, pointers only: {pointers}")
+    return capped, len(tail)
+
+
 # ---------------------------------------------------------------- output truncation
 
 TRUNC_TRIGGER = 8_000  # chars: error output beyond this gets truncated
@@ -353,8 +408,8 @@ TRUNC_TAIL = 4_000     # builds/tests emit errors at the end, so keep the tail t
 # Successful output (PASSED lists, install logs) carries little the model acts on,
 # so it is cut tighter. The full text is always stashed with a pointer either way.
 TRUNC_TRIGGER_OK = 5_000
-TRUNC_HEAD_OK = 1_500
-TRUNC_TAIL_OK = 2_000
+TRUNC_HEAD_OK = 1_000
+TRUNC_TAIL_OK = 1_300
 
 
 def truncate_output(text: str, log_path: str,

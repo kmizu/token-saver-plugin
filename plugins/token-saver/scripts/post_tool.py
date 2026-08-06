@@ -78,9 +78,10 @@ def main() -> None:
             with open(log_path, "w", encoding="utf-8", errors="replace") as f:
                 f.write(text)
             final, _ = tslib.truncate_output(final, log_path, trigger=trigger, head=head, tail=tail)
+    elif tool == "Grep":
+        final, _ = tslib.cap_grep(text)
     else:
-        cap = tslib.CAP_GREP_LINES if tool == "Grep" else tslib.CAP_GLOB_LINES
-        final, _ = tslib.cap_lines(text, cap)
+        final, _ = tslib.cap_lines(text, tslib.CAP_GLOB_LINES)
 
     if final == text:
         tslib.save_state(sp, state)  # keep the dedup hash record even when unmodified

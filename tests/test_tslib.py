@@ -454,6 +454,54 @@ def test_cap_lines_short_untouched():
     assert tslib.cap_lines("a\nb", 60) == ("a\nb", 0)
 
 
+def test_dedup_output_ignores_timing_noise():
+    st = fresh_state()
+    a = "117 passed in 0.21s at 0x7f3a2b10\n" + "x" * 400
+    b = "117 passed in 0.24s at 0x7f3a9c44\n" + "x" * 400
+    _, st = tslib.dedup_output("pytest -q", a, st)
+    repl, _ = tslib.dedup_output("pytest -q", b, st)
+    assert repl is not None
+    assert "identical" in repl
+
+
+def test_dedup_output_never_masks_integer_changes():
+    st = fresh_state()
+    a = "116 passed in 0.21s\n" + "x" * 400     # 116 -> 117 is a real change
+    b = "117 passed in 0.21s\n" + "x" * 400
+    _, st = tslib.dedup_output("pytest -q", a, st)
+    repl, _ = tslib.dedup_output("pytest -q", b, st)
+    assert repl is None
+
+
+def test_cap_grep_keeps_pointers_for_the_tail():
+    text = "\n".join(f"src/f{i}.py:{i}: some matched content here" for i in range(100))
+    capped, omitted = tslib.cap_grep(text)
+    assert omitted == 100 - tslib.GREP_FULL_LINES
+    assert "some matched content" in capped.splitlines()[0]
+    assert "src/f99.py:99" in capped            # the tail keeps file:line pointers
+    assert "matched content here" not in capped.splitlines()[-1]
+    assert len(capped) < len(text) * 2 // 3
+
+
+def test_cap_grep_groups_pointers_per_file(tmp_path):
+    text = "\n".join([f"head{i}.py:1: x" for i in range(tslib.GREP_FULL_LINES)]
+                     + [f"same.py:{i}: y" for i in range(10, 40)])
+    capped, omitted = tslib.cap_grep(text)
+    assert omitted == 30
+    assert capped.count("same.py") == 1         # one path, many line numbers
+
+
+def test_cap_grep_unknown_format_falls_back_to_plain_cap():
+    text = "\n".join(f"weird output line {i}" for i in range(100))
+    capped, omitted = tslib.cap_grep(text)
+    assert omitted == 100 - tslib.CAP_GREP_LINES
+    assert "+40 more" in capped
+
+
+def test_cap_grep_short_untouched():
+    assert tslib.cap_grep("a.py:1: x") == ("a.py:1: x", 0)
+
+
 # ---------------------------------------------------------------- post-edit re-read
 
 def test_read_right_after_edit_is_soft_denied_once():

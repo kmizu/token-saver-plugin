@@ -2,7 +2,7 @@
 name: code-map
 description: Query the repo's code structure (symbols, outlines, callers) instead of reading files — codegraph-style token saving.
 disable-model-invocation: true
-argument-hint: "[build|stats|outline <file>|find <name>|callers <name>]"
+argument-hint: "[build|stats|outline <file>|find <name>|show <name>|callers <name>]"
 allowed-tools: Bash
 ---
 
@@ -34,10 +34,12 @@ For the rest of the session, before reading any file, ask whether a query answer
 |---|---|
 | Where is `X` defined? | `codemap.py find X` |
 | What's in this file? | `codemap.py outline <path>` |
+| What does `X` do? (one symbol's source) | `codemap.py show X` |
 | Who calls `X`? (impact analysis) | `codemap.py callers X` |
 | How big is this repo's surface? | `codemap.py stats` |
 
 Then `codemap.py stats` once and report one line: files/symbols/edges indexed.
 
-Notes: cross-file call edges are Python-only (other languages get symbols/outlines).
-The index lives outside the repo (runtime dir) and never touches the working tree.
+Notes: call edges cover all indexed languages (Python precisely via ast, others via a
+lightweight scan). The index lives outside the repo (runtime dir) and never touches the
+working tree.

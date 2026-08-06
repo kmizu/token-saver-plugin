@@ -4,6 +4,7 @@
 Usage:
   python3 codemap.py outline <repo-relative path> [--root DIR]   # list a file's symbols
   python3 codemap.py find <name> [--root DIR]                    # locate a definition
+  python3 codemap.py show <name> [--root DIR]                    # print just that symbol's body
   python3 codemap.py callers <function name> [--root DIR]        # project-internal callers
   python3 codemap.py build|stats [--root DIR]                    # build the index / stats
 
@@ -26,8 +27,8 @@ def _rel(arg: str, root: str) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="codemap", add_help=True)
-    ap.add_argument("cmd", choices=["build", "stats", "outline", "find", "callers"])
-    ap.add_argument("arg", nargs="?", help="outline: file path / find, callers: symbol name")
+    ap.add_argument("cmd", choices=["build", "stats", "outline", "find", "show", "callers"])
+    ap.add_argument("arg", nargs="?", help="outline: file path / find, show, callers: symbol name")
     ap.add_argument("--root", default=os.getcwd())
     args = ap.parse_args()
 
@@ -50,6 +51,8 @@ def main() -> None:
         rows = cm.find_symbol(cmap, args.arg)
         print("\n".join(f"{r}:{ln} {kind} {name}" for r, ln, kind, name in rows)
               or f"no symbol matching '{args.arg}'")
+    elif args.cmd == "show":
+        print(cm.symbol_body(cmap, root, args.arg))
     elif args.cmd == "callers":
         rows = cm.find_callers(cmap, args.arg)
         print("\n".join(f"{r}:{ln}" for r, ln in rows)

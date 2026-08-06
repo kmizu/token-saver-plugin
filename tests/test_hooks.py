@@ -247,15 +247,17 @@ def test_post_tool_dedups_identical_repeat(env, monkeypatch, capsys):
     assert len(content) < 200
 
 
-def test_post_tool_caps_grep_flood(env, monkeypatch, capsys):
+def test_post_tool_caps_grep_flood_keeping_pointers(env, monkeypatch, capsys):
     out = run_hook("post_tool", {
         "session_id": "s32", "cwd": "/tmp",
         "tool_name": "Grep", "tool_input": {"pattern": "x"},
-        "tool_output": {"content": "\n".join(f"f.py:{i}: x" for i in range(200)),
+        "tool_output": {"content": "\n".join(f"f{i}.py:{i}: x" for i in range(200)),
                         "isError": False},
     }, monkeypatch, capsys)
     content = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
-    assert "+140 more" in content
+    assert "+188 more" in content
+    assert "f100.py:100" in content             # pointers survive the cap
+    assert "more files" in content              # overlong pointer lists degrade to a count
 
 
 def test_post_tool_caps_glob_flood(env, monkeypatch, capsys):
