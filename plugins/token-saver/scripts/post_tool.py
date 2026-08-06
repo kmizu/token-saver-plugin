@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""PostToolUse: (1) 長い Bash 出力を文脈到達前に切り詰める (2) Read 履歴を記録する。
+"""PostToolUse: (1) truncate long Bash output before it reaches the context (2) record Read history.
 
-updatedToolOutput で出力を差し替えると、削った分のトークンは文脈に一切入らない。
-全文は logs/ 配下に保存し、案内行でパスを知らせる（必要なら grep で掘れる）。
+Swapping the output via updatedToolOutput keeps the trimmed tokens entirely out
+of the context. The full text is saved under logs/ and the notice line shows the
+path (grep it there when needed).
 """
 import hashlib
 import os
@@ -10,7 +11,7 @@ import sys
 
 
 def bash_output_text(data):
-    """tool_output の形の揺れ（str / {content: str}）を吸収して本文を取り出す。"""
+    """Absorb the shape variance of tool_output (str / {content: str}) and extract the body."""
     out = data.get("tool_output")
     if out is None:
         out = data.get("tool_response")

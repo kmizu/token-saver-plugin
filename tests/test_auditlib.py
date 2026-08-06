@@ -1,4 +1,4 @@
-"""auditlib（セッショントランスクリプトのトークン消費分析）のテスト。"""
+"""Tests for auditlib (token-consumption analysis of session transcripts)."""
 import json
 import sys
 from pathlib import Path
@@ -43,7 +43,7 @@ def sample_lines():
             usage={"input_tokens": 20, "output_tokens": 100,
                    "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 300},
         ),
-        tool_result_line("t1", "x" * 8000),  # ≒2000トークンの重い結果
+        tool_result_line("t1", "x" * 8000),  # a heavy result of ≈2000 tokens
         assistant_line(
             tool_uses=[
                 {"id": "t2", "name": "Read", "input": {"file_path": "/p/a.py"}},
@@ -77,9 +77,9 @@ def test_analyze_tool_counts_and_sizes():
 def test_analyze_top_results_ranked():
     a = auditlib.analyze(sample_lines())
     top = a["top_results"]
-    assert top[0][1] == "Bash"          # 一番重いのは npm test の結果
+    assert top[0][1] == "Bash"          # the heaviest is the npm test result
     assert "npm test" in top[0][2]
-    assert top[0][0] >= top[-1][0]      # 降順
+    assert top[0][0] >= top[-1][0]      # descending order
 
 
 def test_analyze_rereads_detected():
@@ -92,4 +92,4 @@ def test_render_report_is_compact():
     report = auditlib.render_report(a)
     assert "Bash" in report and "Read" in report
     assert "/p/a.py" in report
-    assert len(report.splitlines()) < 45  # レポート自体が長かったら本末転倒
+    assert len(report.splitlines()) < 45  # a long report would defeat the purpose

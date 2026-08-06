@@ -1,14 +1,15 @@
-"""token-saver のガード判定ロジック（純関数）。
+"""Guard decision logic for token-saver (pure functions).
 
-すべての判定関数は ((action, reason), new_state) を返す。
-action は "allow" | "deny"。state は不変扱いで、更新時は新しい dict を返す。
+Every decision function returns ((action, reason), new_state).
+action is "allow" | "deny". state is treated as immutable; updates return a new dict.
 
-設計原則:
-- フックは LLM の外で動く。allow は 0 トークン、deny の reason だけが文脈に入る。
-  だから reason は短く、必ず「次にどうすればいいか」を含める。
-- ソフトガードは deny-once: 同一キーの 2 回目は必ず allow。
-  モデルが本当に必要と判断したら同じ呼び出しを繰り返すだけでオーバーライドできる。
-- 迷ったら allow（false positive はユーザー体験を壊す。fail-open）。
+Design principles:
+- Hooks run outside the LLM. An allow costs 0 tokens; only a deny's reason enters
+  the context. So keep reasons short and always include "what to do next".
+- Soft guards are deny-once: the second occurrence of the same key is always
+  allowed. If the model decides it really needs the call, it can override just
+  by repeating the same call.
+- When in doubt, allow (false positives ruin the user experience; fail-open).
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import os
 import re
 import tempfile
 
-# ---------------------------------------------------------------- 定数
+# ---------------------------------------------------------------- constants
 
 LOCKFILE_RE = re.compile(
     r"(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock"
@@ -25,7 +26,7 @@ LOCKFILE_RE = re.compile(
 )
 MINIFIED_RE = re.compile(r"\.(min\.(js|css)|map)\b")
 
-# 出力が長くなりがちなコマンド（ソフトガード対象）
+# Commands whose output tends to get long (soft-guard targets)
 VERBOSE_CMD_RE = re.compile(
     r"(^|[;&|]\s*)("
     r"(npm|pnpm|yarn|bun)\s+(install|ci|add|remove|update|test|build|run\s+\S+)"
@@ -41,10 +42,10 @@ VERBOSE_CMD_RE = re.compile(
     r"|(pip|pip3|uv\s+pip)\s+install"
     r")"
 )
-# 出力を絞る工夫が既にあるか
+# Is some measure to limit the output already present?
 OUTPUT_LIMITED_RE = re.compile(
     r"(\|\s*(tail|head|wc|grep|rg|sed|awk)\b"
-    r"|(?<![0-9])>(?!&)"          # ファイルへのリダイレクト（2>&1 は除外）
+    r"|(?<![0-9])>(?!&)"          # redirect to a file (excluding 2>&1)
     r"|--quiet\b|--silent\b|(^|\s)-q\b|2>/dev/null)"
 )
 GREP_LIMITED_RE = re.compile(
@@ -54,10 +55,10 @@ GREP_LIMITED_RE = re.compile(
 GIT_LOG_BOUNDED_RE = re.compile(r"(-n\b|\s-\d+\b|--max-count|--oneline|\S+\.\.)")
 FIND_FILTERED_RE = re.compile(r"(-maxdepth|-name\b|-iname\b|-path\b|-mmin\b|-mtime\b|-newer\b)")
 
-HARD_CAT_SIZE = 200_000     # bytes: これ以上のファイルの cat は拒否
-HARD_READ_SIZE = 256_000    # bytes: これ以上の無制限 Read は拒否
-SOFT_READ_LINES = 600       # 行: これ以上の無制限 Read は deny-once
-SOFT_WRITE_SIZE = 8_000     # bytes: 既存ファイルへの Write は deny-once
+HARD_CAT_SIZE = 200_000     # bytes: deny cat of files larger than this
+HARD_READ_SIZE = 256_000    # bytes: deny unbounded Read of files larger than this
+SOFT_READ_LINES = 600       # lines: unbounded Read beyond this is deny-once
+SOFT_WRITE_SIZE = 8_000     # bytes: Write to an existing file is deny-once
 NUDGE_THRESHOLDS = (100_000, 140_000, 170_000)
 
 RETRY_HINT = "Retry the same call once to override."
@@ -70,7 +71,7 @@ def new_state() -> dict:
 
 
 def runtime_base_dir() -> str:
-    """state/ログの置き場。XDG_RUNTIME_DIR が使えない環境（WSL2/Windows 等）は OS の tempdir に退避。"""
+    """Where state/logs live. Environments without a usable XDG_RUNTIME_DIR (WSL2/Windows etc.) fall back to the OS tempdir."""
     root = os.environ.get("XDG_RUNTIME_DIR")
     if root and os.path.isdir(root) and os.access(root, os.W_OK):
         return os.path.join(root, "claude-token-saver")
@@ -95,7 +96,7 @@ def load_state(path: str) -> dict:
 
 
 def save_state(path: str, state: dict) -> bool:
-    """保存できたら True。失敗は握りつぶす（呼び出し側がソフトガード無効化で対処）。"""
+    """True if saved. Failures are swallowed (the caller copes by disabling soft guards)."""
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.tmp.{os.getpid()}"
@@ -108,7 +109,7 @@ def save_state(path: str, state: dict) -> bool:
 
 
 def default_stat(path: str):
-    """path -> (exists, size, mtime, line_count)。行数は 5MB までのみ数える。"""
+    """path -> (exists, size, mtime, line_count). Lines are counted only up to 5MB."""
     try:
         st = os.stat(path)
     except OSError:
@@ -123,7 +124,7 @@ def default_stat(path: str):
     return (True, st.st_size, st.st_mtime, lines)
 
 
-# ---------------------------------------------------------------- ヘルパ
+# ---------------------------------------------------------------- helpers
 
 def _allow(state):
     return ("allow", None), state
@@ -134,7 +135,7 @@ def _deny(state, reason):
 
 
 def _soft_deny(state, key, reason):
-    """deny-once: 初回は deny、同一キーの 2 回目以降は allow。"""
+    """deny-once: deny the first time, allow from the second occurrence of the same key on."""
     if key in state["denied_once"]:
         return _allow(state)
     ns = {**state, "denied_once": {**state["denied_once"], key: True}}
@@ -147,7 +148,7 @@ def record_read(state: dict, path: str, mtime: float, full: bool) -> dict:
 
 
 def reset_context_memory(state: dict) -> dict:
-    """compaction / clear 後: 文脈が消えたので再読ガードと nudge を解除する。"""
+    """After compaction / clear: the context is gone, so lift the re-read guards and nudges."""
     return {**state, "reads": {}, "nudged": [], "denied_once": {}}
 
 
@@ -158,7 +159,7 @@ def check_bash(command: str, state: dict, stat_fn=default_stat):
         return _allow(state)
     cmd = command.strip()
 
-    # --- ハードガード（常に拒否、代替手段を提示） ---
+    # --- hard guards (always deny, suggest an alternative) ---
     pager = re.search(r"(^|[;&|]\s*)(cat|bat|less|more)\s", cmd)
     if pager:
         if LOCKFILE_RE.search(cmd):
@@ -177,7 +178,7 @@ def check_bash(command: str, state: dict, stat_fn=default_stat):
     if re.search(r"(^|[;&|]\s*)find\s", cmd) and not FIND_FILTERED_RE.search(cmd):
         return _deny(state, "Unbounded find; add -maxdepth/-name, or use the Glob tool.")
 
-    # --- ソフトガード（deny-once） ---
+    # --- soft guards (deny-once) ---
     if VERBOSE_CMD_RE.search(cmd) and not OUTPUT_LIMITED_RE.search(cmd):
         return _soft_deny(
             state, f"bash:{cmd}",
@@ -259,20 +260,20 @@ def check_write(tool_input: dict, state: dict, stat_fn=default_stat):
     return _allow(state)
 
 
-# ---------------------------------------------------------------- 出力の切り詰め
+# ---------------------------------------------------------------- output truncation
 
-TRUNC_TRIGGER = 8_000  # chars ≒ 2000 tokens を超えた Bash 出力は切り詰める
+TRUNC_TRIGGER = 8_000  # chars: Bash output beyond this (≈ 2000 tokens) gets truncated
 TRUNC_HEAD = 3_000
-TRUNC_TAIL = 4_000     # ビルド/テストはエラーが末尾に出るので tail を厚めに
+TRUNC_TAIL = 4_000     # builds/tests emit errors at the end, so keep the tail thicker
 
 
 def truncate_output(text: str, log_path: str,
                     trigger: int = TRUNC_TRIGGER,
                     head: int = TRUNC_HEAD,
                     tail: int = TRUNC_TAIL):
-    """長い出力を 先頭+案内+末尾 に圧縮する。全文は log_path に保存済みの前提。
+    """Compress long output into head + notice + tail. Assumes the full text is already saved to log_path.
 
-    行の途中で切ると断片がノイズになるので、必ず行境界で切る。
+    Cutting mid-line would leave noisy fragments, so always cut on line boundaries.
     """
     if len(text) <= trigger:
         return text, False
@@ -292,13 +293,13 @@ def truncate_output(text: str, log_path: str,
     return head_part + marker + tail_part, True
 
 
-# ---------------------------------------------------------------- コンテキスト圧
+# ---------------------------------------------------------------- context pressure
 
 def context_tokens_from_lines(lines) -> int | None:
-    """transcript JSONL の末尾行群から現在のコンテキストサイズを推定する。
+    """Estimate the current context size from the tail lines of the transcript JSONL.
 
-    最後の assistant メッセージの usage が最も正確:
-    input_tokens + cache_read + cache_creation ≒ 現在の文脈サイズ。
+    The usage of the last assistant message is the most accurate:
+    input_tokens + cache_read + cache_creation ≈ current context size.
     """
     for line in reversed(list(lines)):
         try:
@@ -316,7 +317,7 @@ def context_tokens_from_lines(lines) -> int | None:
 
 
 def pick_nudge(tokens: int, state: dict):
-    """超えた閾値のうち未発火の最大のものを返し、それ以下は発火済みにする。"""
+    """Return the largest crossed threshold not yet fired, and mark it and everything below as fired."""
     fired = set(state.get("nudged", []))
     crossed = [t for t in NUDGE_THRESHOLDS if tokens >= t]
     if not crossed:

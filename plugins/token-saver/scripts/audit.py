@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""セッションのトークン消費レポート CLI（token-audit スキルから呼ばれる）。
+"""Session token-consumption report CLI (invoked from the token-audit skill).
 
 usage: audit.py [transcript.jsonl]
-引数なしなら現在の cwd に対応する Claude Code プロジェクトディレクトリから
-最新のトランスクリプトを自動検出する。
+Without an argument, auto-detects the latest transcript in the Claude Code
+project directory corresponding to the current cwd.
 """
 import glob
 import os

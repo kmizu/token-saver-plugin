@@ -1,8 +1,8 @@
-"""セッショントランスクリプト（JSONL）のトークン消費を分析する。
+"""Analyze the token consumption of a session transcript (JSONL).
 
-どのツール呼び出しがコンテキストを太らせたかを可視化し、
-節約の打ち手（スライス読み、grep、サブエージェント委譲）に繋げる。
-トークン数はツール結果については chars/4 の概算。usage 由来の値は正確。
+Makes visible which tool calls fattened the context, feeding into savings moves
+(slice reads, grep, delegation to subagents).
+Token counts for tool results are chars/4 estimates; usage-derived values are exact.
 """
 from __future__ import annotations
 

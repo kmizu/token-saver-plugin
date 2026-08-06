@@ -1,14 +1,17 @@
-"""コードマップ（軽量コードグラフ）の純ロジック。
+"""Pure logic for the code map (a lightweight code graph).
 
-参考: zenn.dev/nocodesolutions/articles/19f0d415af42be
-「ファイル全文を読む」代わりに「構造への照会」で探索させるとトークンが約 1/10 になる。
-そのために:
-- ノード = シンボル（class / def / method / struct …）を file:line 付きで索引化
-- エッジ = 呼び出し。ただし記事の実験どおり **ノイズ除去が精度の要** なので、
-  builtin は抽出時に、プロジェクト外呼び出しは照会時（project_edges）に除外する。
-- 索引は mtime 差分で増分更新。キャッシュは runtime dir に置き、リポジトリを汚さない。
+Reference: zenn.dev/nocodesolutions/articles/19f0d415af42be
+Letting exploration go through "queries against the structure" instead of
+"reading whole files" cuts tokens to roughly 1/10. To that end:
+- Nodes = symbols (class / def / method / struct ...), indexed with file:line.
+- Edges = calls. As the article's experiments showed, **noise removal is the key
+  to accuracy**, so builtins are excluded at extraction time and out-of-project
+  calls at query time (project_edges).
+- The index updates incrementally by mtime diff. The cache lives in the runtime
+  dir and never dirties the repository.
 
-Python は ast で正確に、他言語は行単位の正規表現で軽量に抽出する（stdlib のみ）。
+Python is extracted precisely via ast; other languages lightly via per-line
+regexes (stdlib only).
 """
 from __future__ import annotations
 
@@ -24,8 +27,8 @@ from tslib import runtime_base_dir
 # symbol = [KIND, NAME, LINE, PARENT, SIG]
 KIND, NAME, LINE, PARENT, SIG = 0, 1, 2, 3, 4
 
-MAX_FILE_SIZE = 1_000_000   # bytes: これ超は生成物とみなし索引しない
-MAX_FILES = 5_000           # 巨大 monorepo での暴走防止
+MAX_FILE_SIZE = 1_000_000   # bytes: anything larger is treated as generated and not indexed
+MAX_FILES = 5_000           # runaway protection for huge monorepos
 
 PY_BUILTINS = frozenset(dir(builtins))
 
@@ -95,10 +98,10 @@ _COMPILED = {
 }
 
 
-# ---------------------------------------------------------------- 抽出
+# ---------------------------------------------------------------- extraction
 
 def extract_python(source: str):
-    """ast でシンボルと呼び出しを抽出。壊れたソースは正規表現にフォールバック。"""
+    """Extract symbols and calls via ast. Broken sources fall back to regex."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -138,7 +141,7 @@ def extract_python(source: str):
 
 
 def extract_generic(source: str, lang: str):
-    """行単位の正規表現でシンボルのみ抽出（エッジなし）。"""
+    """Extract symbols only, via per-line regexes (no edges)."""
     symbols = []
     for lineno, line in enumerate(source.splitlines(), 1):
         for kind, rx in _COMPILED.get(lang, ()):
@@ -169,7 +172,7 @@ def _walk(root: str):
 
 
 def build_map(root: str, old: dict | None = None, read_fn=None) -> dict:
-    """索引を構築する。old を渡すと mtime が一致するファイルは再パースしない。"""
+    """Build the index. When old is given, files whose mtime matches are not re-parsed."""
     root = os.path.abspath(root)
     read = read_fn or _read_text
     old_files = (old or {}).get("files", {})
@@ -208,7 +211,7 @@ def build_map(root: str, old: dict | None = None, read_fn=None) -> dict:
 # ---------------------------------------------------------------- query
 
 def project_edges(cmap: dict):
-    """プロジェクト内で定義された名前への呼び出しだけをエッジとして返す（ノイズ除去）。"""
+    """Return only calls to names defined inside the project as edges (noise removal)."""
     defined = {s[NAME] for f in cmap["files"].values() for s in f["symbols"]}
     edges = []
     for rel in sorted(cmap["files"]):
@@ -230,7 +233,7 @@ def render_outline(cmap: dict, rel: str) -> str:
 
 
 def find_symbol(cmap: dict, query: str, limit: int = 50):
-    """完全一致を優先し、無ければ部分一致（大文字小文字無視）。"""
+    """Prefer exact matches; otherwise substring matches (case-insensitive)."""
     q = query.lower()
     exact, sub = [], []
     for rel in sorted(cmap["files"]):

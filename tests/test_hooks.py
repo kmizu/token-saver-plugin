@@ -1,4 +1,4 @@
-"""フックエントリ層の結合テスト。stdin/stdout の契約と state の永続化を検証する。"""
+"""Integration tests for the hook entry layer. Verifies the stdin/stdout contract and state persistence."""
 import importlib
 import io
 import json
@@ -15,7 +15,7 @@ import tslib
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    """XDG_RUNTIME_DIR をテスト用に隔離し、common を再読込する。"""
+    """Isolate XDG_RUNTIME_DIR for the test and reload common."""
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     import common
     importlib.reload(common)
@@ -57,7 +57,7 @@ def test_guard_soft_deny_persists_across_invocations(env, monkeypatch, capsys):
     first = run_hook("guard", payload, monkeypatch, capsys)
     assert first["hookSpecificOutput"]["permissionDecision"] == "deny"
     second = run_hook("guard", payload, monkeypatch, capsys)
-    assert second is None  # deny-once が state ファイル越しに効いている
+    assert second is None  # deny-once takes effect across invocations via the state file
 
 
 def test_guard_grep_and_write(env, monkeypatch, capsys, tmp_path):
@@ -100,7 +100,7 @@ def test_post_tool_truncates_long_bash_output(env, monkeypatch, capsys):
     assert len(updated["content"]) < len(long_text) // 3
     assert updated["isError"] is False
     log_path = updated["content"].split("full output: ")[1].splitlines()[0]
-    assert Path(log_path.strip()).read_text() == long_text  # 全文が退避されている
+    assert Path(log_path.strip()).read_text() == long_text  # the full text has been stashed away
 
 
 def test_post_tool_short_output_untouched(env, monkeypatch, capsys):
@@ -199,7 +199,7 @@ def test_audit_cli(env, capsys, tmp_path):
     assert audit.main(["audit.py", str(tmp_path / "nope.jsonl")]) == 1
 
 
-# ---------------------------------------------------------------- codemap 連携
+# ---------------------------------------------------------------- codemap integration
 
 def test_guard_read_deny_points_to_codemap_cli(env, monkeypatch, capsys, tmp_path):
     big = tmp_path / "big.py"

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""token-saver ガードの制御 CLI（token-diet スキルから呼ばれる）。
+"""Control CLI for the token-saver guards (invoked from the token-diet skill).
 
 usage: guardctl.py on|off|status
-off はフラグファイル方式（全セッション共通）。フック側は毎回これを見る。
+off uses a flag file (shared by all sessions). The hooks check it on every run.
 """
 import os
 import sys

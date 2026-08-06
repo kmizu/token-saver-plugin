@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit: コンテキスト圧を監視し、閾値を跨いだ時だけ一度警告する。
+"""UserPromptSubmit: monitor context pressure and warn once, only when a threshold is crossed.
 
-トランスクリプト末尾の assistant usage（input + cache_read + cache_creation）が
-現在の文脈サイズの正確な値。ファイルは末尾 64KB だけ読むので高速。
-発火は各閾値につき 1 回（compact 後はリセットされ再武装する）。
+The assistant usage at the transcript tail (input + cache_read + cache_creation)
+is the exact value of the current context size. Only the last 64KB of the file
+is read, so this is fast. Each threshold fires once (reset and re-armed after
+compact).
 """
 import os
 import sys

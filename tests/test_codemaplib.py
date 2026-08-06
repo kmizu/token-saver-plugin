@@ -1,8 +1,9 @@
-"""codemaplib（コードマップ＝軽量コードグラフ）のテスト。
+"""Tests for codemaplib (code map = lightweight code graph).
 
-参考記事の設計を踏襲：シンボル＝ノード、プロジェクト内呼び出し＝エッジ。
-ノイズ除去（builtin・外部ライブラリ呼び出しの除外）が精度の要。
-build は mtime 差分の増分更新。query は全文 Read の代替になる file:line ポインタを返す。
+Follows the reference article's design: symbols = nodes, project-internal calls = edges.
+Noise removal (excluding builtin and external-library calls) is the key to accuracy.
+build is an incremental update by mtime diff. query returns file:line pointers
+that substitute for full-file Reads.
 """
 import os
 import sys
@@ -57,7 +58,7 @@ type Store struct{}
 """
 
 
-# ---------------------------------------------------------------- Python 抽出
+# ---------------------------------------------------------------- Python extraction
 
 def test_extract_python_symbols():
     syms, _ = cm.extract_python(PY_SRC)
@@ -75,8 +76,8 @@ def test_extract_python_calls_with_builtin_noise_removed():
     _, calls = cm.extract_python(PY_SRC)
     names = [c[0] for c in calls]
     assert names.count("helper") == 2
-    assert "print" not in names          # builtin は保存時点で除去
-    assert "join" in names               # 外部呼び出しは query 時にフィルタ
+    assert "print" not in names          # builtins are removed at store time
+    assert "join" in names               # external calls are filtered at query time
 
 
 def test_extract_python_syntax_error_falls_back_to_regex():
@@ -85,7 +86,7 @@ def test_extract_python_syntax_error_falls_back_to_regex():
     assert calls == []
 
 
-# ---------------------------------------------------------------- 他言語（正規表現）
+# ---------------------------------------------------------------- other languages (regex)
 
 def test_extract_generic_ts():
     kinds = {s[cm.NAME]: s[cm.KIND] for s in cm.extract_generic(TS_SRC, "ts")}
@@ -108,7 +109,7 @@ def test_extract_generic_go():
     syms = cm.extract_generic(GO_SRC, "go")
     pairs = {(s[cm.KIND], s[cm.NAME]) for s in syms}
     assert ("func", "Load") in pairs
-    assert ("func", "Save") in pairs         # レシーバ付きメソッド
+    assert ("func", "Save") in pairs         # method with a receiver
     assert ("type", "Store") in pairs
 
 
@@ -168,7 +169,7 @@ def test_build_map_drops_deleted(tmp_path):
     assert "util.ts" not in m2["files"]
 
 
-# ---------------------------------------------------------------- エッジ（ノイズ除去）
+# ---------------------------------------------------------------- edges (noise removal)
 
 def test_project_edges_keep_only_defined_names(tmp_path):
     (tmp_path / "a.py").write_text("def helper():\n    return 1\n")
@@ -180,7 +181,7 @@ def test_project_edges_keep_only_defined_names(tmp_path):
     edges = cm.project_edges(m)
     callees = {e[2] for e in edges}
     assert "helper" in callees
-    assert "get" not in callees      # 外部ライブラリ呼び出しは除去（記事のノイズ除去）
+    assert "get" not in callees      # external-library calls are removed (the article's noise removal)
 
 
 # ---------------------------------------------------------------- query / render
@@ -204,7 +205,7 @@ def test_find_symbol_exact_then_substring(tmp_path):
     m = cm.build_map(str(tmp_path))
     rows = cm.find_symbol(m, "helper")
     assert rows == [("src/app.py", 3, "def", "helper")]
-    rows = cm.find_symbol(m, "load")          # 部分一致
+    rows = cm.find_symbol(m, "load")          # substring match
     assert ("util.ts", 1, "function", "loadUser") in rows
 
 
@@ -236,7 +237,7 @@ def test_cache_path_stable_and_distinct():
     assert p1 == cm.cache_path("/a/b", base_dir="/x")
 
 
-# ---------------------------------------------------------------- CLI（薄い皮）
+# ---------------------------------------------------------------- CLI (thin shell)
 
 def run_cli(argv, monkeypatch, capsys):
     import codemap

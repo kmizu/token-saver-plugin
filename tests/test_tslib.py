@@ -1,7 +1,8 @@
-"""tslib（ガード判定の純ロジック）のテスト。
+"""Tests for tslib (pure guard decision logic).
 
-判定は (action, reason) のタプルで返る。action は "allow" | "deny"。
-ソフトガードは deny-once：同一キーの2回目は必ず allow（モデル側の明示的オーバーライド）。
+Decisions come back as (action, reason) tuples. action is "allow" | "deny".
+Soft guards are deny-once: the second occurrence of the same key is always
+allowed (an explicit override by the model).
 """
 import sys
 from pathlib import Path
@@ -16,7 +17,7 @@ def fresh_state():
 
 
 class FakeStat:
-    """stat_fn の代役。path -> (exists, size_bytes, mtime, line_count)"""
+    """Stand-in for stat_fn. path -> (exists, size_bytes, mtime, line_count)"""
 
     def __init__(self, table):
         self.table = table
@@ -39,7 +40,7 @@ def test_bash_cat_lockfile_denied_with_path_prefix():
 
 
 def test_bash_head_lockfile_allowed():
-    # head/tail は出力が有界なので許可
+    # head/tail output is bounded, so it is allowed
     d, _ = tslib.check_bash("head -20 package-lock.json", fresh_state(), stat_fn=FakeStat({}))
     assert d[0] == "allow"
 
@@ -200,13 +201,13 @@ def test_reread_unchanged_soft_denied_then_allowed():
     st = tslib.record_read(st, "/p/util.py", mtime=5.0, full=True)
     d1, st = tslib.check_read({"file_path": "/p/util.py"}, st, stat_fn=stat)
     assert d1[0] == "deny"
-    assert "既" in d1[1] or "already" in d1[1]
+    assert "already" in d1[1]
     d2, st = tslib.check_read({"file_path": "/p/util.py"}, st, stat_fn=stat)
     assert d2[0] == "allow"
 
 
 def test_reread_after_modification_allowed():
-    stat = FakeStat({"/p/util.py": (True, 2_000, 9.0, 60)})  # mtime 変化
+    stat = FakeStat({"/p/util.py": (True, 2_000, 9.0, 60)})  # mtime changed
     st = fresh_state()
     st = tslib.record_read(st, "/p/util.py", mtime=5.0, full=True)
     d, _ = tslib.check_read({"file_path": "/p/util.py"}, st, stat_fn=stat)
@@ -262,7 +263,7 @@ def test_write_small_existing_file_allowed():
     assert d[0] == "allow"
 
 
-# ---------------------------------------------------------------- 無効化スイッチ
+# ---------------------------------------------------------------- disable switch
 
 def test_disabled_state_allows_everything():
     st = fresh_state()
@@ -273,7 +274,7 @@ def test_disabled_state_allows_everything():
     assert d[0] == "allow"
 
 
-# ---------------------------------------------------------------- コンテキスト圧の検知
+# ---------------------------------------------------------------- context pressure detection
 
 def make_usage_line(input_tokens, cache_read, cache_creation):
     import json
@@ -312,7 +313,7 @@ def test_pick_nudge_fires_once_per_threshold():
     n1, st = tslib.pick_nudge(105_000, st)
     assert n1 == 100_000
     n2, st = tslib.pick_nudge(106_000, st)
-    assert n2 is None  # 同じ閾値では再発火しない
+    assert n2 is None  # does not re-fire for the same threshold
     n3, st = tslib.pick_nudge(145_000, st)
     assert n3 == 140_000
 
@@ -322,7 +323,7 @@ def test_pick_nudge_below_threshold():
     assert n is None
 
 
-# ---------------------------------------------------------------- 出力の切り詰め
+# ---------------------------------------------------------------- output truncation
 
 def test_truncate_short_output_untouched():
     text = "line1\nline2\n"
@@ -336,10 +337,10 @@ def test_truncate_long_output():
     new, truncated = tslib.truncate_output(text, log_path="/tmp/x.log")
     assert truncated
     assert len(new) < len(text) // 3
-    assert new.startswith("line-00000")          # 先頭は残る
-    assert new.rstrip().endswith("x" * 80)       # 末尾も残る
-    assert "line-00499" in new                   # 最終行を含む
-    assert "/tmp/x.log" in new                   # 全文の場所を案内
+    assert new.startswith("line-00000")          # the head is kept
+    assert new.rstrip().endswith("x" * 80)       # the tail is kept too
+    assert "line-00499" in new                   # includes the last line
+    assert "/tmp/x.log" in new                   # points to the full text
     assert "truncated" in new
 
 
@@ -348,13 +349,13 @@ def test_truncate_cuts_on_line_boundaries():
     new, truncated = tslib.truncate_output(text, log_path="/tmp/x.log")
     assert truncated
     for chunk in new.split("\n"):
-        assert len(chunk) <= 120  # 行の途中で切って断片を作らない
+        assert len(chunk) <= 120  # never cut mid-line and create fragments
 
 
 # ---------------------------------------------------------------- runtime_base_dir
 
 def test_runtime_base_dir_falls_back_to_os_tempdir(monkeypatch, tmp_path):
-    """Windows には /tmp が無い。フォールバックは OS の tempdir を使うこと。"""
+    """Windows has no /tmp. The fallback must use the OS tempdir."""
     import tempfile
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
@@ -368,7 +369,7 @@ def test_runtime_base_dir_prefers_valid_xdg(monkeypatch, tmp_path):
     assert tslib.runtime_base_dir() == str(tmp_path / "claude-token-saver")
 
 
-# ---------------------------------------------------------------- codemap 連携
+# ---------------------------------------------------------------- codemap integration
 
 def test_read_soft_deny_mentions_codemap_when_available():
     stat = FakeStat({"/p/big.py": (True, 50_000, 1.0, 900)})

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""codemap CLI — 全文 Read の代わりにコード構造を照会する（薄い皮）。
+"""codemap CLI — query code structure instead of full-file Reads (a thin shell).
 
-使い方:
-  python3 codemap.py outline <repo相対パス> [--root DIR]   # ファイルのシンボル一覧
-  python3 codemap.py find <名前> [--root DIR]              # 定義位置を検索
-  python3 codemap.py callers <関数名> [--root DIR]         # プロジェクト内の呼び出し元
-  python3 codemap.py build|stats [--root DIR]              # 索引の構築/統計
+Usage:
+  python3 codemap.py outline <repo-relative path> [--root DIR]   # list a file's symbols
+  python3 codemap.py find <name> [--root DIR]                    # locate a definition
+  python3 codemap.py callers <function name> [--root DIR]        # project-internal callers
+  python3 codemap.py build|stats [--root DIR]                    # build the index / stats
 
-どのサブコマンドも実行前に mtime 差分で索引を自動更新するので、build は省略可。
-出力は file:line のポインタのみ。中身が要る時はその行の近傍だけ Read すること。
+Every subcommand auto-refreshes the index by mtime diff before running, so build
+can be skipped. Output is file:line pointers only. When the content is needed,
+Read only the vicinity of that line.
 """
 import argparse
 import os

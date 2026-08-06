@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""SessionStart: 節約の行動規範を極小コスト（150トークン弱）で注入する。
+"""SessionStart: inject the frugality creed at minimal cost (just under 150 tokens).
 
-フックは「強制」を担い、この注入は「協力」を引き出す。両輪で効く。
-clear/compact 後は文脈が消えているので、再読ガード等の記憶もリセットする。
+Hooks provide "enforcement"; this injection elicits "cooperation". The two work
+in tandem. After clear/compact the context is gone, so memory such as the
+re-read guards is reset as well.
 """
 import os
 import sys

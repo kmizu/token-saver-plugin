@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""PreToolUse ガード: 無駄トークンの発生源になるツール呼び出しを事前に止める。
+"""PreToolUse guard: stop tool calls that would become sources of wasted tokens.
 
-allow はトークンコスト 0。deny の reason だけが文脈に入る（短く、代替案つき）。
-ソフトガードは deny-once なので、モデルは同じ呼び出しを繰り返すだけで通せる。
+An allow costs 0 tokens. Only a deny's reason enters the context (short, with an
+alternative). Soft guards are deny-once, so the model can get through just by
+repeating the same call.
 """
 import os
 import sys
 
-# 巨大ファイル Read の deny 理由に載せる「次の一手」。自分の隣の codemap.py を指す。
+# The "next move" shown in deny reasons for huge-file Reads. Points at the codemap.py next to this file.
 CODEMAP_CMD = f"python3 {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'codemap.py')}"
 
 
@@ -43,8 +44,9 @@ def main() -> None:
 
     saved = tslib.save_state(sp, state)
     if not saved and reason and reason.endswith(tslib.RETRY_HINT):
-        # state が保存できない環境で deny-once を出すと毎回 deny の無限摩擦になる。
-        # ソフトガードは諦め、ハードガードだけ生かす。
+        # Emitting deny-once in an environment where state cannot be saved would
+        # mean denying every single time — endless friction. Give up on soft
+        # guards and keep only the hard guards alive.
         return
     if action == "deny":
         emit({
@@ -59,5 +61,5 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except Exception:  # fail-open: ガードの不具合でセッションを壊さない
+    except Exception:  # fail-open: a guard bug must not break the session
         sys.exit(0)

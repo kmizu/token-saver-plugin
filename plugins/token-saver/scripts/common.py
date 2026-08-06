@@ -1,4 +1,4 @@
-"""フックエントリ共通処理。方針: 何があっても fail-open（セッションを壊さない）。"""
+"""Shared logic for hook entry points. Policy: fail-open no matter what (never break the session)."""
 from __future__ import annotations
 
 import json
