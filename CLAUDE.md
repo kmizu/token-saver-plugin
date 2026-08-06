@@ -4,56 +4,62 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Claude Code のトークン消費を削るプラグイン **token-saver** のリポジトリ。リポジトリ自体が
-マーケットプレイス（`.claude-plugin/marketplace.json`）で、プラグイン本体は
-`plugins/token-saver/` にある。
+Repository of **token-saver**, a plugin that cuts Claude Code token consumption. The repository
+itself is a marketplace (`.claude-plugin/marketplace.json`); the plugin lives in
+`plugins/token-saver/`.
 
 ## Commands
 
 ```bash
-pytest tests/ -q                                # 全テスト実行
-pytest tests/test_tslib.py -q -k reread         # 単一テスト
-claude plugin validate ./plugins/token-saver    # プラグイン検証
-claude plugin validate .                        # マーケットプレイス検証
+pytest tests/ -q                                # run all tests
+pytest tests/test_tslib.py -q -k reread         # single test
+claude plugin validate ./plugins/token-saver    # validate plugin
+claude plugin validate .                        # validate marketplace
 ```
 
-依存は Python 標準ライブラリのみ（フックの起動コストを最小にするため。依存追加は不可）。
+Dependencies are Python stdlib only (to keep hook startup cost minimal; adding dependencies
+is not allowed).
 
 ## Architecture
 
-制御は 2 層に分かれている：
+Control is split into two layers:
 
-1. **純ロジック層** — `plugins/token-saver/scripts/tslib.py` / `auditlib.py` /
-   `codemaplib.py`（コードマップ＝軽量コードグラフ。シンボル抽出・mtime 差分更新・照会）。
-   すべて副作用のない関数で、ガード判定は `((action, reason), new_state)` を返す。
-   **ルールの追加・変更はここだけを触り、必ず `tests/` にテストを先に書く。**
-2. **エントリ層** — `guard.py`(PreToolUse) / `post_tool.py`(PostToolUse) /
-   `context_probe.py`(UserPromptSubmit) / `session_start.py`(SessionStart) /
-   `guardctl.py`・`audit.py`・`codemap.py`(スキル/Bash から起動される CLI)。
-   stdin の JSON を読み、tslib を呼び、フック用 JSON を stdout に出すだけの薄い皮。
+1. **Pure logic layer** — `plugins/token-saver/scripts/tslib.py` / `auditlib.py` /
+   `codemaplib.py` (code map = lightweight code graph: symbol extraction, mtime-incremental
+   index, queries). All side-effect-free functions; guard decisions return
+   `((action, reason), new_state)`.
+   **Add or change rules only here, and always write the test in `tests/` first.**
+2. **Entry layer** — `guard.py` (PreToolUse) / `post_tool.py` (PostToolUse) /
+   `context_probe.py` (UserPromptSubmit) / `session_start.py` (SessionStart) /
+   `guardctl.py`, `audit.py`, `codemap.py` (CLIs launched from skills/Bash).
+   Thin shims that read stdin JSON, call tslib, and print hook JSON to stdout.
 
-登録は `hooks/hooks.json`。スキルは `skills/*/SKILL.md`、エージェントは `agents/*.md`。
+Hooks are registered in `hooks/hooks.json`. Skills live in `skills/*/SKILL.md`, agents in
+`agents/*.md`.
 
-## Invariants（壊すと事故るので必読）
+## Invariants (breaking these causes incidents — required reading)
 
-- **fail-open**: エントリ層は例外を握りつぶして allow に倒す。ガードのバグでユーザーの
-  セッションを止めてはいけない。
-- **deny-once**: ソフトガードは `state["denied_once"]` に記録し、同一キーの 2 回目は
-  必ず allow。これを壊すと deny の無限ループになる（`guard.py` の save 失敗時の
-  ソフトガード放棄も同じ理由。消さないこと）。
-- **deny 理由は短く＋次の一手つき**: 理由文はそのままモデルの文脈に入る＝トークンを食う。
-- **state の置き場**: `tslib.runtime_base_dir()`。WSL2 では XDG_RUNTIME_DIR が存在しない
-  ことがある（実際に踏んだバグ）ので、フォールバックは `tempfile.gettempdir()`。
-  /tmp 決め打ちにしないこと——Windows ネイティブには /tmp が無い。
-- **スキルは `disable-model-invocation: true`**: 常駐トークンをゼロにするため。外すな。
-- SessionStart の `source=clear/compact` で state をリセットする。compaction 後は文脈が
-  消えるので、再読ガードを維持すると正当な Read を弾いてしまう。
-- **codemap の calls は生のまま保存**し、プロジェクト内フィルタ（ノイズ除去）は照会時に
-  `project_edges()` で行う。保存時にフィルタすると mtime 増分更新の際に他ファイルの定義
-  変化と食い違う。キャッシュは runtime dir 配下（リポジトリを絶対に汚さない）。
+- **fail-open**: the entry layer swallows exceptions and falls back to allow. A guard bug
+  must never break the user's session.
+- **deny-once**: soft guards record into `state["denied_once"]`; the second occurrence of the
+  same key must allow. Breaking this creates an infinite deny loop (the soft-guard abandonment
+  on save failure in `guard.py` exists for the same reason — do not remove it).
+- **Deny reasons: short, with the next move**: reason strings enter the model's context
+  verbatim = they cost tokens.
+- **State location**: `tslib.runtime_base_dir()`. XDG_RUNTIME_DIR can be missing on WSL2
+  (a bug we actually hit), so the fallback is `tempfile.gettempdir()`. Never hardcode /tmp —
+  native Windows has no /tmp.
+- **Skills use `disable-model-invocation: true`** to keep standing token cost at zero. Do not
+  remove it.
+- SessionStart resets state on `source=clear/compact`. After compaction the context is gone;
+  keeping the re-read guard would block legitimate Reads.
+- **codemap stores calls raw**; project-internal filtering (noise removal) happens at query
+  time in `project_edges()`. Filtering at save time would go stale against definition changes
+  in other files under mtime-incremental updates. The cache lives under the runtime dir
+  (never pollute the repository).
 
 ## Testing
 
-TDD 前提。挙動を変える PR は tslib のテスト → 実装 → `pytest -q` GREEN →
-`claude plugin validate` の順。フックの結合確認は fake stdin で行う
-（例は git log か README の開発節を参照。`echo '{...}' | python3 guard.py`）。
+TDD is assumed. A behavior-changing PR goes: tslib test → implementation → `pytest -q` GREEN →
+`claude plugin validate`. Integration-check hooks with fake stdin
+(see git log or the README development section for examples; `echo '{...}' | python3 guard.py`).
