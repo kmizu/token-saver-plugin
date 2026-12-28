@@ -1,12 +1,12 @@
 {
   "name": "token-saver-plugin",
-  "description": "Harness that minimizes Claude Code token consumption via deterministic hooks, output truncation, and delegation to cheap subagents.",
+  "description": "token-saver: install it and Claude Code uses fewer tokens.",
   "owner": { "name": "kmizu" },
   "plugins": [
     {
       "name": "token-saver",
       "source": "./plugins/token-saver",
-      "description": "Deterministic token-saving harness: guard hooks, output truncation, context-pressure warnings, audit skill, cheap scout/digest subagents.",
+      "description": "Compacts long sessions earlier, loads rarely used tools on demand, runs code search on a cheaper model, and strips noise from command output.",
       "category": "productivity"
     }
   ]

@@ -1,3 +1,4 @@
-rust/target/
-plugins/token-saver/bin/token-saver-bin
 .claude/settings.local.json
+__pycache__/
+plugins/token-saver/.claude-plugin/types/
+plugins/token-saver/tsconfig.json

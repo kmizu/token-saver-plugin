@@ -1,9 +1,10 @@
 {
   "name": "token-saver",
   "displayName": "Token Saver",
-  "description": "Deterministic token-saving harness for Claude Code, written in Rust: hooks that block wasteful tool calls; de-noise, fold, dedup, delta and truncate oversized outputs before they reach context; codegraph structure queries (overview/outline/doc/show/callers) instead of full-file reads; context-pressure warnings; plus audit skills and cheap scout/digest subagents.",
-  "version": "0.7.0",
+  "description": "Install it and use fewer tokens: compacts long sessions earlier, loads rarely used tools on demand, runs code search on a cheaper model, and strips noise from command output. No build step, no configuration.",
+  "version": "1.0.0",
   "author": { "name": "kmizu" },
   "license": "MIT",
-  "keywords": ["tokens", "cost", "efficiency", "hooks", "context", "rust"]
+  "engines": { "claude-code": ">=2.1.304" },
+  "keywords": ["tokens", "cost", "efficiency", "context", "mod"]
 }
